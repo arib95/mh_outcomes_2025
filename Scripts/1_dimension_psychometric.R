@@ -301,6 +301,7 @@ gower_dist <- function(Xdf, type_list = NULL, weights = NULL) {
   M <- as.matrix(D)
   n <- nrow(M)
   if (n < 2L) return(list(d1 = numeric(0), d2 = numeric(0)))
+  M[!is.finite(M) | M < 0] <- Inf
   diag(M) <- Inf
   
   negM <- -M
@@ -324,7 +325,7 @@ gower_dist <- function(Xdf, type_list = NULL, weights = NULL) {
 # TwoNN intrinsic dimension without materialising the full matrix
 twonn_id_from_dist <- function(D, eps = 1e-8, trim = 0.02) {
   n <- attr(D, "Size")
-  if (n < 3L) return(NA_real_)
+  if (n < 3L || any(D < 0, na.rm = TRUE) || !any(is.finite(D) & D > 0)) return(NA_real_)
   
   nn <- .two_nn_from_distvec(D, eps)
   r  <- nn$d2 / nn$d1
@@ -421,7 +422,8 @@ twonn_core_by_slope <- function(D, min_frac = 0.30, w = 20, slope_tol = 0.08, rm
   nn <- .two_nn_from_distvec(D, eps = .Machine$double.eps)
   mu <- pmax(nn$d2 / pmax(nn$d1, .Machine$double.eps), 1 + 1e-12)
   
-  ord <- order(mu)
+  valid <- which(is.finite(mu))
+  ord <- valid[order(mu[valid])]
   x <- log(mu[ord])
   m <- length(x)
   
@@ -429,6 +431,7 @@ twonn_core_by_slope <- function(D, min_frac = 0.30, w = 20, slope_tol = 0.08, rm
   y <- log(1 - u)
   
   k0 <- max(20L, floor(min_frac * m))
+  if (m < k0 + 2L) return(ord)
   slope <- rmse <- rep(NA_real_, m)
   
   for (k in k0:(m - 2L)) {
@@ -499,6 +502,16 @@ lb_mle_id <- function(Dm, k_lo = 5, k_hi = 15) {
 }
 
 # --- Weight Optimization Helpers ---
+
+sample_gower_candidates <- function(x, size) {
+  x[sample.int(length(x), min(length(x), size))]
+}
+
+gower_dist_from_num_den <- function(num, den, n_rows) {
+  D <- num / den
+  D[!is.finite(D) | !is.finite(den) | den <= 0] <- NA_real_
+  structure(D, Size = n_rows, Diag = FALSE, Upper = FALSE, class = "dist")
+}
 
 make_NS_cache <- function(Xdf, type = NULL) {
   p <- ncol(Xdf)
@@ -611,16 +624,6 @@ optimise_gower_weights_constrained <- function(
   seed_iter <- .seed_from_key(base_seed, "optim::iter_sampling")
   seed_prep <- seed_jitter
   
-  # Internal ID calc from numerator/denominator
-  calc_id_fast <- function(num, den, n_rows) {
-    Dvec <- num / pmax(den, .Machine$double.eps)
-    attr(Dvec, "Size")  <- n_rows
-    attr(Dvec, "Diag")  <- FALSE
-    attr(Dvec, "Upper") <- FALSE
-    class(Dvec) <- "dist"
-    twonn_id_from_dist(Dvec)
-  }
-  
   # L1 + L2 penalty centred at w_min, only for excess weight above the floor
   penalty_val <- function(w) {
     v <- pmax(w - w_min, 0)  # excess over floor
@@ -631,7 +634,7 @@ optimise_gower_weights_constrained <- function(
   
   # Combine ID and penalty into a single scalar
   calc_obj_fast <- function(num, den, n_rows, w) {
-    id_val <- calc_id_fast(num, den, n_rows)
+    id_val <- twonn_id_from_dist(gower_dist_from_num_den(num, den, n_rows))
     if (!is.finite(id_val)) id_val <- Inf
     obj_val <- id_val + penalty_val(w)
     list(id = id_val, obj = obj_val)
@@ -700,6 +703,7 @@ optimise_gower_weights_constrained <- function(
   den_cur <- Reduce(`+`, Map(`*`, cache$S, as.list(w)))
   
   o0   <- calc_obj_fast(num_cur, den_cur, n_sub, w)
+  if (!is.finite(o0$id)) stop("Initial Gower geometry has an undefined intrinsic-dimension estimate.")
   id0  <- o0$id
   obj0 <- o0$obj
   
@@ -737,7 +741,7 @@ optimise_gower_weights_constrained <- function(
     n_rnd    <- max(10, N_SAMPLE_PER_ITER - length(hot_vars))
     rnd_vars <- .with_seed(
       as.integer(seed_iter + it),
-      sample(can_all, min(length(can_all), n_rnd))
+      sample_gower_candidates(can_all, n_rnd)
     )
     can_iter <- unique(c(hot_vars, rnd_vars))
     
@@ -828,7 +832,7 @@ optimise_gower_weights_constrained <- function(
       remain <- setdiff(can_all, best_res$j)
       remain <- .with_seed(
         as.integer(seed_iter + 10000L + it),
-        sample(remain, min(length(remain), N_SAMPLE_PER_ITER))
+        sample_gower_candidates(remain, N_SAMPLE_PER_ITER)
       )
       
       if (length(remain) > 0) {
@@ -2655,19 +2659,7 @@ m_star <- max(as.integer(M_STAR_FIXED), as.integer(BASE_DIM), 2L)
 k_eff  <- min(max_k, m_star)
 
 if (identical(BASE_DECOMP_METHOD, "robust_pca")) {
-  mcd_ctrl <- rrcov::CovControlMcd(
-    nsamp = "deterministic",
-    seed  = SEED_GLOBAL
-  )
-  
-  rp <- rrcov::PcaHubert(
-    x           = Z,
-    k           = k_eff,
-    kmax        = k_eff,
-    scale       = FALSE,
-    signflip    = TRUE,
-    cov.control = mcd_ctrl
-  )
+  rp <- rrcov::PcaHubert(x = Z, k = k_eff, kmax = k_eff, scale = FALSE, signflip = TRUE)
   
   Base <- rp@scores[, seq_len(k_eff), drop = FALSE]
   base_loadings <- rp@loadings[, seq_len(k_eff), drop = FALSE]
@@ -2680,7 +2672,7 @@ if (identical(BASE_DECOMP_METHOD, "robust_pca")) {
 }
 
 base_total_var <- sum(apply(Z, 2, stats::var), na.rm = TRUE)
-base_explained_variance_ratio <- base_spectrum / pmax(base_total_var, 1e-12)
+base_explained_variance_ratio <- apply(Base, 2, stats::var) / pmax(base_total_var, 1e-12)
 colnames(Base) <- paste0("b", seq_len(ncol(Base)))
 colnames(base_loadings) <- paste0("b", seq_len(ncol(base_loadings)))
 cat(sprintf("[Base] Decomposition=%s. Proceeding to Whitening...\n", BASE_DECOMP_METHOD))
@@ -2744,12 +2736,16 @@ n <- nrow(X)
 K_fold <- max(2L, min(CV_FOLDS, n))
 fold_id <- .with_seed(SEED_GLOBAL, sample(rep(1:K_fold, length.out = n)))
 
-knn_graph <- function(X, k = 15) {
-  idx <- RANN::nn2(X, X, k = pmin(k + 1L, nrow(X)))$nn.idx[, -1L, drop = FALSE]
-  i <- rep(seq_len(nrow(X)), each = ncol(idx))
-  j <- as.vector(idx)
-  g <- igraph::graph_from_edgelist(cbind(i, j), directed = FALSE)
-  igraph::simplify(g)
+knn_graph <- function(X, k = 15L) {
+  n <- nrow(X)
+  k <- as.integer(min(k, n - 1L))
+  if (k < 1L) return(igraph::make_empty_graph(n, directed = FALSE))
+  idx <- RANN::nn2(X, X, k = k + 1L)$nn.idx
+  neighbours <- vapply(seq_len(n), function(i) {
+    head(idx[i, idx[i, ] != i], k)
+  }, integer(k))
+  edges <- cbind(rep(seq_len(n), each = k), as.vector(neighbours))
+  igraph::simplify(igraph::graph_from_edgelist(edges, directed = FALSE))
 }
 
 if (isTRUE(DO_RESIDUALISATION)) {
@@ -3776,28 +3772,32 @@ if (exists("Bprime")) {
   readr::write_csv2(emb_residual, file.path(OUTPUTS_DIR, "embedding_residual_Bprime.csv"))
 }
 
-# Export XR/Fprime matrix with aligned participant_id
-ids_for_mats <- ids_base
-XR_use <- if (exists("E_scaled") && !is.null(rownames(E_scaled))) {
-  ix <- match(ids_for_mats, rownames(E_scaled), nomatch = 0L); E_scaled[ix[ix > 0], , drop = FALSE]
-} else if (exists("E_scaled")) {
-  E_scaled
-} else {
-  NULL
-}
-Fprime_use <- if (exists("Fprime") && !is.null(rownames(Fprime))) {
-  ix <- match(ids_for_mats, rownames(Fprime), nomatch = 0L); Fprime[ix[ix > 0], , drop = FALSE]
-} else if (exists("Fprime")) {
-  Fprime
-} else {
-  NULL
+residual_export_state <- function(ids, XR = NULL, Fprime = NULL) {
+  if (!length(ids) || anyNA(ids) || any(!nzchar(ids)) || anyDuplicated(ids)) {
+    stop("[export] Invalid base participant IDs.")
+  }
+  available <- Filter(Negate(is.null), list(XR, Fprime))
+  for (mat in available) {
+    row_ids <- rownames(mat)
+    if (is.null(row_ids) || anyNA(row_ids) || any(!nzchar(row_ids)) || anyDuplicated(row_ids)) {
+      stop("[export] Residual matrices must have unique participant IDs as row names.")
+    }
+    ids <- intersect(ids, row_ids)
+  }
+  if (!length(ids)) stop("[export] No common participants in the residual matrices.")
+  list(participant_id = ids,
+       XR = if (!is.null(XR)) XR[ids, , drop = FALSE],
+       Fprime = if (!is.null(Fprime)) Fprime[ids, , drop = FALSE])
 }
 
-saveRDS(list(
-  participant_id = ids_for_mats,
-  XR = XR_use,
-  Fprime = Fprime_use
-), file = file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))
+residual_state <- residual_export_state(
+  ids_base,
+  XR = get0("E_scaled", inherits = FALSE),
+  Fprime = get0("Fprime", inherits = FALSE)
+)
+saveRDS(residual_state, file = file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))
+XR_use <- residual_state$XR
+Fprime_use <- residual_state$Fprime
 
 nrow_or_na <- function(x) if (is.null(x)) "NA" else as.character(nrow(x))
 message(sprintf("[export] embedding_base_b1b2.csv rows=%d; residual_export=%s; XR rows=%s; Fprime rows=%s",

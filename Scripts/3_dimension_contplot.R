@@ -178,13 +178,20 @@ if (file.exists(file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))) {
     if (is.null(mat_to_use) || is.null(dim(mat_to_use)) || ncol(mat_to_use) == 0L) {
       warning("[setup] Residual export has no XR/Fprime matrix. Stacking disabled; rerun 1_dimension_psychometric.R with DO_RESIDUALISATION=TRUE.")
     } else {
-      ix <- match(DX$participant_id, tmp_res$participant_id)
+      residual_ids <- rownames(mat_to_use)
+      if (is.null(residual_ids)) residual_ids <- as.character(tmp_res$participant_id)
+      if (length(residual_ids) != nrow(mat_to_use) || anyNA(residual_ids) ||
+          any(!nzchar(residual_ids)) || anyDuplicated(residual_ids) ||
+          !all(residual_ids %in% tmp_res$participant_id)) {
+        stop("[setup] Residual matrix has invalid participant IDs. Regenerate Fprime_matrix.rds.")
+      }
+      ix <- match(DX$participant_id, residual_ids)
 
       if (anyNA(ix)) {
         warning("[setup] Missing participants in residuals file. Filtering DX to intersection.")
         keep_rows <- !is.na(ix)
         DX <- DX[keep_rows, ]
-        ix <- match(DX$participant_id, tmp_res$participant_id)
+        ix <- ix[keep_rows]
 
         if (exists("geom") && !is.null(geom$U)) {
           U_full <- geom$U

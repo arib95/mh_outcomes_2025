@@ -314,7 +314,7 @@ twonn_id_from_dist <- function(D, eps = 1e-8, trim = 0.02) {
   # TWO-NN estimator (Facco et al.)
   M <- as.matrix(D)
   n <- nrow(M)
-  if (n < 3) return(NA_real_)
+  if (n < 3L || any(M < 0, na.rm = TRUE) || !any(is.finite(M) & M > 0)) return(NA_real_)
   diag(M) <- Inf
   
   r <- vapply(seq_len(n), function(i) {

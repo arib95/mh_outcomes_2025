@@ -157,7 +157,14 @@ state <- readRDS(file.path(OUTPUTS_DIR, "contplot_state.rds"))
 residual_state <- readRDS(file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))
 diagnoses <- data.table::fread("data/wide_diagnoses.csv", sep = ";", dec = ",")
 
-participant_id <- as.character(residual_state$participant_id)
+residuals <- as.matrix(residual_state$XR)
+participant_id <- rownames(residuals)
+if (is.null(participant_id)) participant_id <- as.character(residual_state$participant_id)
+if (length(participant_id) != nrow(residuals) || anyNA(participant_id) ||
+    any(!nzchar(participant_id)) || anyDuplicated(participant_id) ||
+    !all(participant_id %in% residual_state$participant_id)) {
+  stop("Residual matrix has invalid participant IDs. Regenerate Fprime_matrix.rds.")
+}
 diagnosis_index <- match(participant_id, as.character(diagnoses$participant_id))
 if (anyNA(diagnosis_index)) stop("Participant IDs do not align with the diagnosis table.")
 diagnoses <- as.data.frame(diagnoses)[diagnosis_index, , drop = FALSE]
@@ -167,7 +174,6 @@ if (!is.null(rownames(coordinates))) {
   if (anyNA(coordinate_index)) stop("Participant IDs do not align with the coordinates.")
   coordinates <- coordinates[coordinate_index, , drop = FALSE]
 }
-residuals <- as.matrix(residual_state$XR)
 if (nrow(diagnoses) != nrow(coordinates) || nrow(diagnoses) != nrow(residuals)) {
   stop("Saved artefacts have different participant counts.")
 }

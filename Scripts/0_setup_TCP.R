@@ -1,4 +1,94 @@
 # =============================== Unified Setup ================================
+runtime_available_cores <- function() {
+  cores <- parallelly::availableCores(omit = 0L, which = "all")
+  cores <- cores[!names(cores) %in% c("mc.cores", "mc.cores+1")]
+  if (!length(cores)) stop("Could not determine the available core count.")
+  min(cores)
+}
+
+resolve_worker_count <- function(requested = "all_but_one", allow_reduced = FALSE,
+                                 available_cores = runtime_available_cores()) {
+  if (!is.numeric(available_cores) || length(available_cores) != 1L ||
+      !is.finite(available_cores) || available_cores < 2 ||
+      available_cores != floor(available_cores)) {
+    stop("At least two available cores are required to leave one core free.")
+  }
+  maximum <- as.integer(available_cores) - 1L
+  if (identical(requested, "all_but_one")) return(maximum)
+  if (!is.numeric(requested) || length(requested) != 1L || !is.finite(requested) ||
+      requested != floor(requested) || requested < 1L || requested > maximum) {
+    stop("Worker count must be an integer from 1 to ", maximum, ".")
+  }
+  if (requested < maximum && !isTRUE(allow_reduced)) {
+    stop("A reduced worker count requires explicit approval and SETUP_CFG$ALLOW_REDUCED_WORKERS = TRUE.")
+  }
+  as.integer(requested)
+}
+
+configure_worker_threads <- function(blas_threads = 1L, omp_threads = 1L) {
+  one <- function(x) is.numeric(x) && length(x) == 1L && isTRUE(x == 1)
+  if (!one(blas_threads) || !one(omp_threads)) {
+    stop("BLAS and OpenMP must each use one thread per process.")
+  }
+  Sys.setenv(OMP_NUM_THREADS = "1", OMP_THREAD_LIMIT = "1",
+    OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1",
+    VECLIB_MAXIMUM_THREADS = "1", BLIS_NUM_THREADS = "1", BLAS_NUM_THREADS = "1",
+    RCPP_PARALLEL_NUM_THREADS = "1", R_DATATABLE_NUM_THREADS = "1")
+  options(mc.cores = 1L)
+  RhpcBLASctl::blas_set_num_threads(1L)
+  RhpcBLASctl::omp_set_num_threads(1L)
+  if ("data.table" %in% loadedNamespaces()) data.table::setDTthreads(1L)
+  blas <- RhpcBLASctl::blas_get_num_procs()
+  omp <- RhpcBLASctl::omp_get_max_threads()
+  if (!isTRUE(blas == 1L) || (!is.na(omp) && omp != 1L)) {
+    stop("The process could not be limited to one BLAS/OpenMP thread.")
+  }
+  invisible(list(pid = Sys.getpid(), blas_threads_reported = blas,
+    omp_threads_reported = omp, environment_threads = 1L))
+}
+
+configure_future_plan <- function(workers) {
+  if (workers == 1L) {
+    future::plan(future::sequential)
+  } else {
+    previous_options <- options(mc.cores = workers)
+    on.exit(options(previous_options))
+    future::plan(list(future::tweak(future::multisession, workers = workers),
+                      future::sequential))
+  }
+  if (!isTRUE(future::nbrOfWorkers() == workers)) {
+    stop("The future plan did not provision the requested worker count.")
+  }
+  invisible(workers)
+}
+
+default_threading_options <- list(
+  BAM_THREADS = 1L,
+  SET_ENV_THREADS = TRUE,
+  OMP_THREADS = 1L,
+  BLAS_THREADS = 1L,
+  NCORES_PAR = "all_but_one",
+  ALLOW_REDUCED_WORKERS = FALSE,
+  FUTURE_GLOBALS_MAXSIZE = 1024^3
+)
+if (!exists("SETUP_CFG", inherits = FALSE) || is.null(SETUP_CFG)) {
+  SETUP_CFG <- list()
+}
+threading_options <- utils::modifyList(default_threading_options, SETUP_CFG)
+BAM_THREADS <- threading_options$BAM_THREADS
+SET_ENV_THREADS <- threading_options$SET_ENV_THREADS
+OMP_THREADS <- threading_options$OMP_THREADS
+BLAS_THREADS <- threading_options$BLAS_THREADS
+FUTURE_GLOBALS_MAXSIZE <- threading_options$FUTURE_GLOBALS_MAXSIZE
+
+if (!isTRUE(SET_ENV_THREADS) || !is.numeric(BAM_THREADS) ||
+    length(BAM_THREADS) != 1L || !isTRUE(BAM_THREADS == 1L)) {
+  stop("Setup requires one thread per process with SET_ENV_THREADS enabled.")
+}
+NCORES_PAR <- resolve_worker_count(threading_options$NCORES_PAR,
+                                  allow_reduced = threading_options$ALLOW_REDUCED_WORKERS)
+configure_worker_threads(BLAS_THREADS, OMP_THREADS)
+
 suppressPackageStartupMessages({
   # Base + utils
   library(stats)
@@ -79,26 +169,6 @@ SEED_PRED    <- SEED_GLOBAL
 SEED_JITTER  <- SEED_GLOBAL
 SEED_BOOT    <- SEED_GLOBAL
 OOF_SEED     <- SEED_GLOBAL
-
-# Compute / threading
-default_threading_options <- list(
-  BAM_THREADS = "all_but_one",
-  SET_ENV_THREADS = TRUE,
-  OMP_THREADS = 1L,
-  BLAS_THREADS = 1L,
-  NCORES_PAR = "all_but_one",
-  FUTURE_GLOBALS_MAXSIZE = 1024^3
-)
-if (!exists("SETUP_CFG", inherits = FALSE) || is.null(SETUP_CFG)) {
-  SETUP_CFG <- list()
-}
-threading_options <- utils::modifyList(default_threading_options, SETUP_CFG)
-BAM_THREADS <- threading_options$BAM_THREADS
-SET_ENV_THREADS <- threading_options$SET_ENV_THREADS
-OMP_THREADS <- threading_options$OMP_THREADS
-BLAS_THREADS <- threading_options$BLAS_THREADS
-NCORES_PAR <- threading_options$NCORES_PAR
-FUTURE_GLOBALS_MAXSIZE <- threading_options$FUTURE_GLOBALS_MAXSIZE
 
 # Palette / plotting defaults
 PALETTE_ENGINE     <- "scico"
@@ -519,29 +589,6 @@ set.seed(SEED_GLOBAL)
   eval(expr, parent.frame())
 }
 
-if (is.character(BAM_THREADS) && identical(BAM_THREADS, "all_but_one")) {
-  BAM_THREADS <- max(1L, parallel::detectCores(logical = TRUE) - 1L)
-} else {
-  BAM_THREADS <- as.integer(BAM_THREADS)
-}
-options(mc.cores = BAM_THREADS)
-
-if (isTRUE(SET_ENV_THREADS)) {
-  Sys.setenv(
-    OMP_NUM_THREADS        = as.character(as.integer(OMP_THREADS)),
-    OPENBLAS_NUM_THREADS   = as.character(as.integer(BLAS_THREADS)),
-    MKL_NUM_THREADS        = as.character(as.integer(BLAS_THREADS)),
-    VECLIB_MAXIMUM_THREADS = as.character(as.integer(BLAS_THREADS)),
-    BLAS_NUM_THREADS       = as.character(as.integer(BLAS_THREADS))
-  )
-}
-
-if (is.character(NCORES_PAR) && identical(NCORES_PAR, "all_but_one")) {
-  NCORES_PAR <- max(1L, parallel::detectCores(logical = FALSE) - 1L)
-} else {
-  NCORES_PAR <- as.integer(NCORES_PAR %||% max(1L, parallel::detectCores(logical = FALSE) - 1L))
-}
-
 # ==================================== Plots ===================================
 scale_shared_div <- function(name = NULL, limits = NULL) {
   if (requireNamespace("scico", quietly = TRUE)) {
@@ -677,74 +724,21 @@ options(progressr.enable = TRUE)
 progressr::handlers("txtprogressbar")
 progressr::handlers(global = TRUE)
 
-NWORKERS <- as.integer(NCORES_PAR %||% 1L)
-
-ok <- try({
-  # Rebuild the backend when setup is re-sourced; a failed multisession worker
-  # can otherwise leave the existing cluster unusable for the next batch.
-  future::plan(future::sequential)
-  if (NWORKERS <= 1L) {
-    future::plan(future::sequential)
-  } else {
-    future::plan(future::multisession, workers = NWORKERS)
-  }
-}, silent = TRUE)
-
-if (inherits(ok, "try-error")) {
-  message("[future] fallback to sequential: ", conditionMessage(attr(ok, "condition")))
-  future::plan(future::sequential)
-}
-
-.drop_future_args <- function(dots) {
-  if (is.null(names(dots))) return(dots)
-  dots[!grepl("^future\\.", names(dots), perl = TRUE)]
-}
+NWORKERS <- NCORES_PAR
+future::plan(future::sequential)
+configure_future_plan(NWORKERS)
 
 FUTURE_LAPPLY <- function(X, FUN, ...) {
-  dots <- list(...)
-  ok <- try(do.call(future.apply::future_lapply, c(list(X, FUN), dots)), silent = TRUE)
-  if (!inherits(ok, "try-error")) return(ok)
-  message("[parallel] future_lapply failed → base::lapply: ",
-          conditionMessage(attr(ok, "condition")))
-  do.call(base::lapply, c(list(X, FUN), .drop_future_args(dots)))
+  future.apply::future_lapply(X, FUN, ...)
 }
 
 FUTURE_SAPPLY <- function(X, FUN, ..., simplify = TRUE, USE.NAMES = TRUE) {
-  dots <- list(...)
-  ok <- try(
-    do.call(
-      future.apply::future_sapply,
-      c(list(X, FUN, simplify = simplify, USE.NAMES = USE.NAMES), dots)
-    ),
-    silent = TRUE
-  )
-  if (!inherits(ok, "try-error")) return(ok)
-  message("[parallel] future_sapply failed → base::sapply: ",
-          conditionMessage(attr(ok, "condition")))
-  do.call(
-    base::sapply,
-    c(list(X, FUN, simplify = simplify, USE.NAMES = USE.NAMES), .drop_future_args(dots))
-  )
+  future.apply::future_sapply(X, FUN, ..., simplify = simplify, USE.NAMES = USE.NAMES)
 }
 
 FUTURE_MAPPLY <- function(FUN, ..., MoreArgs = NULL, SIMPLIFY = TRUE, USE.NAMES = TRUE) {
-  dots <- list(...)
-  ok <- try(
-    do.call(
-      future.apply::future_mapply,
-      c(list(FUN), dots,
-        list(MoreArgs = MoreArgs, SIMPLIFY = SIMPLIFY, USE.NAMES = USE.NAMES))
-    ),
-    silent = TRUE
-  )
-  if (!inherits(ok, "try-error")) return(ok)
-  message("[parallel] future_mapply failed, falling back to mapply: ",
-          conditionMessage(attr(ok, "condition")))
-  do.call(
-    base::mapply,
-    c(list(FUN), .drop_future_args(dots),
-      list(MoreArgs = MoreArgs, SIMPLIFY = SIMPLIFY, USE.NAMES = USE.NAMES))
-  )
+  future.apply::future_mapply(FUN, ..., MoreArgs = MoreArgs, SIMPLIFY = SIMPLIFY,
+                             USE.NAMES = USE.NAMES)
 }
 
 # ========================= Resave plot as RDS =================================
