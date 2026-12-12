@@ -18,11 +18,13 @@ is_dx_mode <- identical(target_name, "wide_diagnoses.csv") || identical(OUT_SUBD
 is_cl_mode <- identical(target_name, "cluster_membership_all_participants.csv") || identical(OUT_SUBDIR, "clusters")
 is_first_run <- FALSE
 
-if (is_dx_mode) {
+plane_run <- exists("plane_axes", inherits = FALSE)
+
+if (!plane_run && is_dx_mode) {
     message("Running diagnoses mode.")
     behaviour_csv <- "data/wide_diagnoses.csv"
     OUT_SUBDIR <- "wide_diagnoses"
-  } else if (!is_dx_mode && !file.exists(file.path(OUTPUTS_DIR, "wide_diagnoses", "dx_fields.rds"))){
+  } else if (!plane_run && !is_dx_mode && !file.exists(file.path(OUTPUTS_DIR, "wide_diagnoses", "dx_fields.rds"))){
     message("Diagnoses mode has not run yet. Running now.")
     is_dx_mode <- TRUE
     is_first_run <- TRUE
@@ -30,7 +32,7 @@ if (is_dx_mode) {
     restore_subdir <- OUT_SUBDIR
     behaviour_csv <- "data/wide_diagnoses.csv"
     OUT_SUBDIR <- "wide_diagnoses"
-  } else if (is_cl_mode) {
+  } else if (!plane_run && is_cl_mode) {
     message("Cluster mode detected. Executing cluster membership mapping.")
     behaviour_csv <- "out/cluster_membership_all_participants.csv"
     OUT_SUBDIR <- "clusters"
@@ -160,11 +162,13 @@ if (is_cl_mode) {
   DT[, cluster := NULL]
 }
 
+if (plane_run && (anyNA(DT$participant_id) || any(!nzchar(DT$participant_id)) || anyDuplicated(DT$participant_id)))
+  stop("Outcome data must have unique participant IDs.")
 DX <- merge(base_dt, DT, by = "participant_id", all = FALSE)
 
 # Load residuals (XR) for stacking analysis, ensuring strict alignment with DX.
 XR <- NULL
-if (file.exists(file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))) {
+if (!plane_run && file.exists(file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))) {
   tmp_res <- readRDS(file.path(OUTPUTS_DIR, "Fprime_matrix.rds"))
   if (is.list(tmp_res)) {
     mat_to_use <- if ("XR" %in% names(tmp_res) && !is.null(tmp_res$XR)) {
@@ -2416,7 +2420,7 @@ if (any(manifest_matches)) {
       !file.exists(vapply(candidate_dirs, manifest_path_for, character(1)))
   ]
 
-  if (target_coverage == 0L && length(legacy_full) == 1L) {
+  if (!plane_run && target_coverage == 0L && length(legacy_full) == 1L) {
     pass1_checkpoint_dir <- legacy_full[[1L]]
     base::saveRDS(
       list(
@@ -2542,6 +2546,7 @@ for (checkpoint_index in seq_along(checkpoint_paths)) {
     metric_parts[[length(metric_parts) + 1L]] <- one_result$metrics
 
     job <- one_result$job
+    if (plane_run) job$plane_axes <- plane_axes
     nm <- job$key
     job_path <- file.path(job_dir_abs, paste0("job_", nm, ".rds"))
     base::saveRDS(job, job_path, compress = "gzip")
@@ -2590,6 +2595,7 @@ if (nrow(MET) > 0) {
   if ("p_for_fdr" %in% names(MET)) MET[, q_model := p.adjust(p_for_fdr, method = "BH")]
 }
 
+if (plane_run && nrow(MET)) MET[, `:=`(axis_x = plane_axes[1L], axis_y = plane_axes[2L])]
 write_csv(MET, file.path(OUT_SUBDIR, "behaviour_map_metrics.csv"))
 
 # ==============================================================================
@@ -2824,6 +2830,13 @@ plot_worker <- function(job, OUT_SUBDIR, MET_dt = NULL, OOF_PERM_B = 200) {
   # --- 3. Plot Generation ---
   
   P2d <- plots_for_cont(job$fields, job$geom, display_nm, base_txt, job$caption, job$points, lims_override = lims_override)
+  if (!is.null(job$plane_axes)) {
+    ax <- job$plane_axes
+    P2d$p_base <- P2d$p_base + ggplot2::labs(x = ax[1], y = ax[2])
+    plane_title <- paste(display_nm, paste(ax, collapse = ", "), sep = " | ")
+    P2d$p_std <- P2d$p_std + ggplot2::labs(title = plane_title)
+    P2d$p_sq <- P2d$p_sq + ggplot2::labs(title = plane_title)
+  }
   save_plot_gg(file.path(OUT_SUBDIR, paste0("field_", nm, "_disk_full")), P2d$p_std, width = 7.2, height = 5.6)
   save_plot_gg(file.path(OUT_SUBDIR, paste0("field_", nm, "_base_full")), P2d$p_base, width = 7.2, height = 5.6)
   save_plot_gg(file.path(OUT_SUBDIR, paste0("field_", nm, "_square_full")), P2d$p_sq, width = 7.2, height = 5.6)
