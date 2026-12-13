@@ -58,8 +58,11 @@ for (f in csv_files) {
   if (isTRUE(SKIP_IF_METRICS_EXIST)) {
     metrics_fp <- file.path(out_dir, "behaviour_map_metrics.csv")
     if (file.exists(metrics_fp)) {
-      message(sprintf("[=] SKIP (metrics exist): %s → %s", basename(f), metrics_fp))
-      next
+      previous <- data.table::fread(metrics_fp, sep = ";", nrows = 1L)
+      if (identical(previous$interaction_evaluated, GAM_INTERACTION)) {
+        message(sprintf("[=] SKIP (metrics exist): %s → %s", basename(f), metrics_fp))
+        next
+      }
     }
   }
   

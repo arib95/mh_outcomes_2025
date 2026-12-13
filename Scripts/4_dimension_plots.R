@@ -401,10 +401,6 @@ write_dx_auc_comparison_table <- function(
            "NA")
   }
   
-  # 4. Construct the Table using GAM metrics
-  # Note: oof_point is the Base GAM AUC. 
-  # auc_residual / auc_stacked were added in the recent fix to dimension_contplot.
-  
   OUT <- DF %>%
     dplyr::transmute(
       Diagnosis = var,
@@ -413,23 +409,19 @@ write_dx_auc_comparison_table <- function(
         sprintf("%d/%d (%.1f%%)", as.integer(n_pos_table), as.integer(N_table), 100 * n_pos_table / N_table),
         "NA"
       ),
-      
-      # Base Model (The Surface)
-      `Base AUC (GAM)` = fmt_ci(oof_point, oof_lo, oof_hi),
-      
-      # Residual / Stacking Metrics (if available)
-      `Fibre AUC (GLM)`    = fmt3(auc_residual),
-      `Combined AUC (Stack)` = fmt3(auc_stacked),
-      
-      # Delta (Combined - Base)
-      # Note: We calculated p_delta_stacked in contplot, but didn't calculate CI for delta there yet.
-      # showing point estimate delta for now.
-      `dAUC (Stack - Base)` = ifelse(is.finite(auc_stacked) & is.finite(oof_point),
-                                     sprintf("%+.3f", auc_stacked - oof_point), "NA"),
-      
-      `p (Stack vs Base)` = fmt3(p_delta_stacked)
-    ) %>%
-    dplyr::arrange(Diagnosis)
+      `Base AUC (GAM)` = fmt_ci(oof_point, oof_lo, oof_hi)
+    )
+
+  title <- "Diagnosis prediction from the GAM"
+  if (all(c("auc_residual", "auc_stacked", "p_delta_stacked") %in% names(DF))) {
+    title <- "Diagnosis prediction with and without residuals"
+    OUT[["Fibre AUC (GLM)"]] <- fmt3(DF$auc_residual)
+    OUT[["Combined AUC (Stack)"]] <- fmt3(DF$auc_stacked)
+    delta <- DF$auc_stacked - DF$oof_point
+    OUT[["dAUC (Stack - Base)"]] <- ifelse(is.finite(delta), sprintf("%+.3f", delta), "NA")
+    OUT[["p (Stack vs Base)"]] <- fmt3(DF$p_delta_stacked)
+  }
+  OUT <- dplyr::arrange(OUT, Diagnosis)
   
   # 5. Write
   write_csv(OUT, paste0(out_path, ".csv"))
@@ -438,8 +430,7 @@ write_dx_auc_comparison_table <- function(
   if (requireNamespace("gt", quietly = TRUE)) {
     try({
       tab <- gt::gt(OUT) %>%
-        gt::tab_header(title = "Diagnosis Prediction: Base Surface vs. Stacked Residuals") %>%
-        gt::fmt_number(columns = -Diagnosis, decimals = 3)
+        gt::tab_header(title = title)
       gt::gtsave(tab, paste0(OUTPUTS_DIR, "/", out_path, ".pdf"))
     }, silent = TRUE)
   }

@@ -252,29 +252,26 @@ prep_X_for_gower <- function(X,
     }, X1, names(X1)), stringsAsFactors = FALSE)
   }
   
-  ord_cols <- names(X1)[vapply(X1, is.ordered, logical(1))]
-  fac_cols <- names(X1)[vapply(X1, function(z) is.factor(z) && !is.ordered(z), logical(1))]
-  .is_binary <- function(x) length(unique(na.omit(x))) == 2
-  bin_cols <- if (isTRUE(treat_ordinals_as_nominal)) {
-    character(0)
-  } else {
-    fac_cols[vapply(X1[fac_cols], .is_binary, logical(1))]
-  }
-  
-  type_list <- list()
-  if (length(bin_cols)) type_list$asymm <- bin_cols
-  if (length(ord_cols)) type_list$ordratio <- ord_cols
-  
   w <- setNames(rep(1, ncol(X1)), names(X1))
   list(
     X = X1,
-    type = type_list,
+    type = list(),
     weights = w,
     binned_continuous_cols = binned_continuous_cols
   )
 }
 
 # --- Gower Distance Wrapper ---
+gower_item <- function(Xdf, j, type) {
+  v <- Xdf[[j]]
+  if (is.ordered(v)) {
+    return(as.numeric(stats::dist(as.integer(v), method = "manhattan")) / max(1L, nlevels(v) - 1L))
+  }
+  w <- numeric(ncol(Xdf))
+  w[j] <- 1
+  as.numeric(cluster::daisy(Xdf, metric = "gower", type = type, weights = w))
+}
+
 gower_dist <- function(Xdf, type_list = NULL, weights = NULL) {
   if (!is.null(type_list)) {
     type_list <- lapply(type_list, function(cols) intersect(cols, names(Xdf)))
@@ -291,7 +288,18 @@ gower_dist <- function(Xdf, type_list = NULL, weights = NULL) {
   }
   
   stopifnot(length(weights) == ncol(Xdf))
-  cluster::daisy(Xdf, metric = "gower", type = type_list, weights = weights)
+  if (!any(vapply(Xdf, is.ordered, logical(1)))) {
+    return(cluster::daisy(Xdf, metric = "gower", type = type_list, weights = weights))
+  }
+  num <- den <- numeric(choose(nrow(Xdf), 2))
+  for (j in seq_along(Xdf)) {
+    delta <- gower_item(Xdf, j, type_list)
+    ok <- is.finite(delta)
+    delta[!ok] <- 0
+    num <- num + weights[j] * delta
+    den <- den + weights[j] * ok
+  }
+  gower_dist_from_num_den(num, den, nrow(Xdf))
 }
 
 # --- Nearest Neighbor Helpers (Vectorized/Fast) ---
@@ -519,10 +527,7 @@ make_NS_cache <- function(Xdf, type = NULL) {
   S_list <- vector("list", p)
   
   for (j in seq_len(p)) {
-    w1 <- rep(0, p)
-    w1[j] <- 1
-    Dj <- cluster::daisy(Xdf, metric = "gower", type = type, weights = w1)
-    vD <- as.numeric(Dj)
+    vD <- gower_item(Xdf, j, type)
     ok <- as.numeric(is.finite(vD))
     vD[!is.finite(vD)] <- 0
     N_list[[j]] <- vD
@@ -1122,7 +1127,7 @@ design_with_map <- function(X, nominal_missing = PCA_NOMINAL_MISSING) {
     if (is.ordered(v) && isTRUE(TREAT_ORDINALS_AS_NOMINAL)) {
       v <- factor(as.character(v), levels = levels(v), ordered = FALSE, exclude = NA)
     } else if (is.ordered(v)) {
-      v <- as.numeric(v)
+      v <- as.numeric(v) - 1
     } else if (is.logical(v)) {
       v <- factor(v, levels = c(FALSE, TRUE), ordered = FALSE, exclude = NA)
     } else if (!is.factor(v) && !is.numeric(v) && !is.integer(v)) {
@@ -1471,9 +1476,11 @@ if (nzchar(schema_path) && file.exists(schema_path)) {
   for (nm in intersect(names(X), response_schema$var)) {
     row <- response_schema[match(nm, response_schema$var), , drop = FALSE]
     kind <- tolower(trimws(row$kind[[1L]]))
-    if (identical(kind, "nominal")) {
+    if (kind %in% c("binary", "ordinal", "nominal")) {
       valid <- parse_schema_levels(row$valid_levels[[1L]])
-      if (length(valid) < 2L) stop("[schema] Fewer than two valid levels for ", nm)
+      if (length(valid) < 2L || anyDuplicated(valid) || (kind == "binary" && length(valid) != 2L)) {
+        stop("[schema] Invalid response levels for ", nm)
+      }
       values <- suppressWarnings(as.numeric(X[[nm]]))
       invalid <- is.finite(values) & !values %in% valid
       invalid_values <- sort(unique(values[invalid]))
@@ -1482,7 +1489,7 @@ if (nzchar(schema_path) && file.exists(schema_path)) {
              paste(sort(unique(values[invalid])), collapse = ", "))
       }
       values[invalid] <- NA_real_
-      X[[nm]] <- factor(values, levels = valid, ordered = FALSE, exclude = NA)
+      X[[nm]] <- factor(values, levels = valid, ordered = kind != "nominal", exclude = NA)
       audit_rows[[length(audit_rows) + 1L]] <- data.frame(
         var = nm,
         kind = kind,
@@ -1502,8 +1509,10 @@ if (nzchar(schema_path) && file.exists(schema_path)) {
   }
   response_code_audit <- dplyr::bind_rows(audit_rows)
   cat(sprintf(
-    "[schema] Applied %d item definitions (%d nominal, %d continuous); %d invalid code(s) set to missing.\n",
+    "[schema] Applied %d items (%d binary, %d ordinal, %d nominal, %d continuous). Invalid codes set to missing: %d.\n",
     nrow(response_code_audit),
+    sum(response_code_audit$kind == "binary"),
+    sum(response_code_audit$kind == "ordinal"),
     sum(response_code_audit$kind == "nominal"),
     sum(response_code_audit$kind == "continuous"),
     sum(response_code_audit$n_invalid_to_missing)
@@ -1723,8 +1732,10 @@ cat(sprintf(
 rownames(X) <- make.unique(ids_all)
 colnames(X) <- make.names(colnames(X), unique = TRUE)
 
+is_nominal_item <- function(v) is.factor(v) && (!is.ordered(v) || isTRUE(TREAT_ORDINALS_AS_NOMINAL))
 if (isTRUE(VALIDATE_ENCODING_ONLY)) {
-  nominal_names <- names(X)[vapply(X, function(v) is.factor(v) && !is.ordered(v), logical(1))]
+  nominal_names <- names(X)[vapply(X, is_nominal_item, logical(1))]
+  ordered_names <- setdiff(names(X)[vapply(X, is.ordered, logical(1))], nominal_names)
   PX_check <- prep_X_for_gower(
     X, rare_prop = RARE_LEVEL_MIN_PROP, do_jitter = FALSE, seed = SEED_JITTER
   )
@@ -1741,6 +1752,10 @@ if (isTRUE(VALIDATE_ENCODING_ONLY)) {
   varmap_check <- attr(Xenc_check, "varmap")
   levelmap_check <- attr(Xenc_check, "levelmap")
   encoded_counts_check <- table(varmap_check)
+  if (!all(vapply(PX_check$X[ordered_names], is.ordered, logical(1))) ||
+      any(encoded_counts_check[ordered_names] != 1L, na.rm = TRUE)) {
+    stop("[validate] Ordered items must retain their levels and use one column per item.")
+  }
   if (any(encoded_counts_check[nominal_names] < 2L, na.rm = TRUE)) {
     stop("[validate] At least one nominal variable lacks response-level dummy columns")
   }
@@ -1752,7 +1767,8 @@ if (isTRUE(VALIDATE_ENCODING_ONLY)) {
     n_participants = nrow(X),
     n_source_variables = ncol(X),
     n_nominal_variables = length(nominal_names),
-    n_continuous_variables = ncol(X) - length(nominal_names),
+    n_ordered_variables = length(ordered_names),
+    n_continuous_variables = ncol(X) - length(nominal_names) - length(ordered_names),
     n_encoded_columns = ncol(Xenc_check),
     n_gower_binned_continuous = length(PX_check$binned_continuous_cols),
     n_invalid_codes_to_missing = if (is.null(response_code_audit)) 0L else
@@ -1760,7 +1776,7 @@ if (isTRUE(VALIDATE_ENCODING_ONLY)) {
     stringsAsFactors = FALSE
   )
   write_csv(validation_summary, "encoding_validation_summary.csv")
-  cat("[validate] Nominal preprocessing and response-level encoding passed.\n")
+  cat("[validate] Item encoding passed.\n")
   signalCondition(structure(
     list(message = "encoding validation complete"),
     class = c("encoding_validation_complete", "condition")
@@ -2521,8 +2537,8 @@ if (length(diag_idx) >= 3L) {
   w_use_diag <- w_use[colnames(Xg_diag)]
   stopifnot(length(w_use_diag) == ncol(Xg_diag), all(is.finite(w_use_diag)))
   
-  D_final <- cluster::daisy(Xg_diag, metric = "gower", type = type_g, weights = w_use_diag)
-  D_un_final <- cluster::daisy(Xg_diag, metric = "gower", type = type_g, weights = rep(1, ncol(Xg_diag)))
+  D_final <- gower_dist(Xg_diag, type_g, w_use_diag)
+  D_un_final <- gower_dist(Xg_diag, type_g)
   ID_all <- twonn_id_from_dist(D_final)
   core_ix <- twonn_core_by_slope(D_final)
   
@@ -2600,7 +2616,7 @@ if (!ncol(Z0)) {
 # Map for surviving encoded columns
 varmap <- varmap_full[colnames(Z0)]
 levelmap <- levelmap_full[colnames(Z0)]
-nominal_vars_encoded <- intersect(names(X)[vapply(X, is.factor, logical(1))], unique(varmap))
+nominal_vars_encoded <- intersect(names(X)[vapply(X, is_nominal_item, logical(1))], unique(varmap))
 encoded_counts <- table(varmap)
 bad_nominal_encoding <- nominal_vars_encoded[encoded_counts[nominal_vars_encoded] < 2L]
 if (length(bad_nominal_encoding)) {
@@ -3063,7 +3079,12 @@ if (DX_AVAILABLE) {
   
   predict_dx_surface <- function(y, Base, gridXY, k_gam = 30) {
     df <- data.frame(y = as.integer(y), b1 = Base[, 1], b2 = Base[, 2])
-    fit <- try(mgcv::gam(y ~ s(b1, b2, k = k_gam), data = df, family = binomial(), method = "REML"), silent = TRUE)
+    if (GAM_INTERACTION) {
+      fit <- try(mgcv::gam(y ~ s(b1, b2, k = k_gam), data = df, family = binomial(), method = "REML"), silent = TRUE)
+    } else {
+      fit <- try(mgcv::gam(y ~ s(b1, bs = "ts", k = 4, m = 2) + s(b2, bs = "ts", k = 4, m = 2),
+                           data = df, family = binomial(), method = "REML", select = TRUE, gamma = 1.8), silent = TRUE)
+    }
     if (inherits(fit, "try-error")) return(NULL)
     
     pg <- try(as.numeric(predict(fit,

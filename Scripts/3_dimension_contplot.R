@@ -438,13 +438,14 @@ family_from_choice <- function(choice, y, var_name = "", trials = NA_integer_) {
     if (!is.finite(sd0) || sd0 == 0) sd0 <- 1
     return(rtn(
       (y - mu0) / sd0, gaussian(), "(z/gauss)",
-      function(x) (x - mu0) / sd0, function(mu) mu * sd0 + mu0
+      function(x) (x - mu0) / sd0, function(mu) mu * sd0 + mu0,
+      extra = list(restore = list(mu = mu0, sigma = sd0))
     ))
   }
   if (choice == "gauss_log1p") {
     return(rtn(
       log1p(pmax(y, 0)), gaussian(), "(log1p/gauss, manual)",
-      function(x) log1p(pmax(x, 0)), function(mu) expm1(mu)
+      function(x) log1p(pmax(x, 0)), expm1, extra = list(restore = "expm1")
     ))
   }
   if (choice == "poisson") {
@@ -507,15 +508,20 @@ choose_family <- function(y, var_name = "") {
   q <- stats::quantile(y, c(.05, .5, .95), na.rm = TRUE, names = FALSE)
   rtn <- function(y, fam, label, fwd = identity, inv = identity, extra = list()) c(list(y = y, family = fam, label = label, fwd = fwd, inv = inv), extra)
 
+  log_response <- function(x, label) {
+    rtn(log1p(x), gaussian(), label, log1p, function(mu) pmax(expm1(mu), 0),
+        extra = list(restore = "nonnegative"))
+  }
+
   # Heuristics for RT/Durations
   if (grepl("(?:^|_)(rt|latency|lat|time|duration|sec|secs|seconds?|ms|millis)(?:$|_)", var_name, TRUE)) {
     yp <- pmax(y, 0)
-    return(rtn(log1p(yp), gaussian(), "(log1p/gauss, duration)", log1p, function(mu) pmax(expm1(mu), 0)))
+    return(log_response(yp, "(log1p/gauss, duration)"))
   }
 
   if (grepl("explosion", var_name)) {
     if (is_int && (zrate > 0.5)) {
-      return(rtn(log1p(y), gaussian(), "(log1p/gauss, zero-heavy)", log1p, function(mu) pmax(expm1(mu), 0)))
+      return(log_response(y, "(log1p/gauss, zero-heavy)"))
     } else {
       fam <- try(mgcv::nb(), silent = TRUE)
       if (inherits(fam, "try-error")) fam <- poisson("log")
@@ -532,7 +538,7 @@ choose_family <- function(y, var_name = "") {
   }
 
   if (grepl("ratio", var_name)) {
-    return(rtn(log1p(pmax(y, 0)), gaussian(), "(log1p/gauss, ratio)", function(x) log1p(pmax(x, 0)), function(mu) pmax(expm1(mu), 0)))
+    return(log_response(pmax(y, 0), "(log1p/gauss, ratio)"))
   }
 
   if (all(is.na(y) | y %in% c(0, 1))) {
@@ -564,10 +570,7 @@ choose_family <- function(y, var_name = "") {
     # Large integer counts are treated as continuous (log-normal approximation)
     nuniq <- length(unique(y[is.finite(y)]))
     if (nuniq > 30 && max(y, na.rm = TRUE) > 5) {
-      return(rtn(
-        log1p(pmax(y, 0)), gaussian(), "(log1p/gauss, int-but-cont)",
-        function(x) log1p(pmax(x, 0)), function(mu) pmax(expm1(mu), 0)
-      ))
+      return(log_response(pmax(y, 0), "(log1p/gauss, int-but-cont)"))
     }
 
     # Use Negative Binomial if overdispersed, otherwise Poisson
@@ -587,14 +590,11 @@ choose_family <- function(y, var_name = "") {
   if (all(is.na(y) | (y >= 0))) {
     spread <- if (is.finite(q[2]) && q[2] > 0) (q[3] - q[1]) / q[2] else Inf
     if (is.finite(spread) && spread > 4) {
-      return(rtn(log1p(y), gaussian(), "(log1p/gauss)", log1p, function(mu) pmax(expm1(mu), 0)))
+      return(log_response(y, "(log1p/gauss)"))
     }
   }
 
-  mu0 <- mean(y, na.rm = TRUE)
-  sd0 <- stats::sd(y, na.rm = TRUE)
-  if (!is.finite(sd0) || sd0 == 0) sd0 <- 1
-  rtn((y - mu0) / sd0, gaussian(), "(z/gauss)", function(x) (x - mu0) / sd0, function(mu) mu * sd0 + mu0)
+  family_from_choice("gauss_z", y)
 }
 
 # ==============================================================================
@@ -1000,6 +1000,7 @@ perm_test_oof <- function(yi, d, form, K, metric_is_bin, B, seed, is_two_col, is
 }
 
 fit_gam_safe <- function(form, family, data, method = "REML", gamma_val = 1.8) {
+  environment(form) <- globalenv()
   fx <- try(mgcv::gam(
     form, family = family, data = data,
     method = method, select = TRUE, gamma = gamma_val,
@@ -1733,7 +1734,7 @@ nice_decade_breaks <- function(x) {
   if (!length(br)) NULL else br
 }
 
-plots_for_cont <- function(fields, geom, var_name, subtitle_txt, caption_txt, points, lims_override = NULL) {
+plots_for_cont <- function(fields, var_name, subtitle_txt, caption_txt, points, lims_override = NULL) {
   y_pts <- points$y
   yf <- y_pts[is.finite(y_pts)]
   is_prob_like <- length(yf) && min(yf) >= -1e-8 && max(yf) <= 1 + 1e-8
@@ -1825,40 +1826,67 @@ plots_for_cont <- function(fields, geom, var_name, subtitle_txt, caption_txt, po
 # 8. Core Kernel: Fit, Select, Metrics, Fields
 # ==============================================================================
 
+surface_fields <- function(fit, job, geom) {
+  predict_grid <- function(grid) {
+    p <- predict(fit, newdata = grid, type = "response")
+    if (is.matrix(p) && !is.null(job$levels)) return(as.numeric(p %*% job$levels))
+    p <- as.numeric(p)
+    restore <- job$restore
+    if (is.null(restore)) return(p)
+    if (is.list(restore)) return(p * restore$sigma + restore$mu)
+    if (identical(restore, "expm1")) return(expm1(p))
+    if (identical(restore, "nonnegative")) return(pmax(expm1(p), 0))
+    stop("Unknown response transformation")
+  }
+  if (!is.null(geom$Xstd) && is.function(geom$Xstd$inv)) {
+    UB <- as.data.frame(geom$Xstd$inv(geom$UD$grid$u1, geom$UD$grid$u2))
+    names(UB) <- c("b1", "b2")
+  } else {
+    UB <- geom$gridX_sq[, c("b1", "b2")]
+  }
+  pU <- predict_grid(UB)
+  pB <- predict_grid(geom$gridB_full)
+  fields <- list(
+    Fstd  = data.frame(u1 = geom$UD$grid$u1, u2 = geom$UD$grid$u2, p = pU),
+    Fbase = data.frame(b1 = geom$gridB_full$b1, b2 = geom$gridB_full$b2, p = pB),
+    Fsq   = data.frame(u1 = geom$UD$grid$u1, u2 = geom$UD$grid$u2, p = pU)
+  )
+  fields$Fstd$p[!geom$mask_sq] <- NA
+  fields$Fbase$p[!geom$mask_hull] <- NA
+  fields
+}
+
 analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
 
   # --- 1. Fitting Logic ---
-  # Define Additive (s + s) and Full Interaction (s + s + ti) formulas.
   k1_base <- min(MAX_K, length(unique(d$b1)) - 1L, floor(nrow(d) / 8))
   k2_base <- min(MAX_K, length(unique(d$b2)) - 1L, floor(nrow(d) / 8))
-  k_int <- max(4L, min(8L, floor((k1_base + k2_base) / 3)))
   k1_add <- min(4L, k1_base)
   k2_add <- min(4L, k2_base)
-
   lhs <- if (is_two_col) "cbind(ys, yf)" else "y"
   f_add <- as.formula(sprintf("%s ~ s(b1, bs='ts', k=%d, m=2) + s(b2, bs='ts', k=%d, m=2)", lhs, k1_add, k2_add))
-  f_full <- as.formula(sprintf("%s ~ s(b1, bs='ts', k=%d, m=2) + s(b2, bs='ts', k=%d, m=2) + ti(b1,b2, bs=c('ts','ts'), k=c(%d,%d), m=2)", lhs, k1_base, k2_base, k_int, k_int))
-
   fit_add <- tryCatch(R.utils::withTimeout(fit_gam_safe(f_add, yi$family, d, method = "REML"), timeout = FIT_TIMEOUT, onTimeout = "error"), error = function(e) NULL)
-  if (is.null(fit_add)) {
-    return(NULL)
-  }
-  fit_full <- tryCatch(R.utils::withTimeout(fit_gam_safe(f_full, yi$family, d, method = "REML"), timeout = FIT_TIMEOUT, onTimeout = "error"), error = function(e) NULL)
+  if (is.null(fit_add)) return(NULL)
 
-  # ML fits for Likelihood Ratio Testing
-  fit_add_ml <- fit_gam_safe(f_add, yi$family, d, method = "ML")
-  fit_full_ml <- fit_gam_safe(f_full, yi$family, d, method = "ML")
-
+  gaussian_response <- !is_two_col && inherits(yi$family, "family") && yi$family$family == "gaussian"
+  fit_add_ml <- if (GAM_INTERACTION || !gaussian_response) fit_gam_safe(f_add, yi$family, d, method = "ML")
   de_add <- dev_expl_from_fit(fit_add)
-  de_full <- dev_expl_from_fit(fit_full)
-  a_add <- suppressWarnings(AIC(fit_add_ml))
-  a_full <- suppressWarnings(AIC(fit_full_ml))
-  dAIC <- if (is.finite(a_add) && is.finite(a_full)) a_add - a_full else NA_real_
-  gain <- de_full - de_add
-  rel_gain <- if (is.finite(de_add) && de_add > 0) gain / de_add else Inf
-
-  # Selection Criteria: Prefer Full model if AIC improves and Deviance Explained gain is substantial.
-  use_full <- (!is.null(fit_full) && is.finite(dAIC) && dAIC >= 2 && is.finite(gain) && gain > 0 && (gain >= 0.10 || rel_gain >= 0.50))
+  de_full <- dAIC <- gain <- NA_real_
+  use_full <- FALSE
+  if (GAM_INTERACTION) {
+    k_int <- max(4L, min(8L, floor((k1_base + k2_base) / 3)))
+    f_full <- as.formula(sprintf("%s ~ s(b1, bs='ts', k=%d, m=2) + s(b2, bs='ts', k=%d, m=2) + ti(b1,b2, bs=c('ts','ts'), k=c(%d,%d), m=2)", lhs, k1_base, k2_base, k_int, k_int))
+    fit_full <- tryCatch(R.utils::withTimeout(fit_gam_safe(f_full, yi$family, d, method = "REML"), timeout = FIT_TIMEOUT, onTimeout = "error"), error = function(e) NULL)
+    fit_full_ml <- fit_gam_safe(f_full, yi$family, d, method = "ML")
+    de_full <- dev_expl_from_fit(fit_full)
+    if (!is.null(fit_add_ml) && !is.null(fit_full_ml)) {
+      dAIC <- suppressWarnings(AIC(fit_add_ml) - AIC(fit_full_ml))
+    }
+    gain <- de_full - de_add
+    rel_gain <- if (is.finite(de_add) && de_add > 0) gain / de_add else Inf
+    use_full <- is.finite(dAIC) && dAIC >= 2 && is.finite(gain) && gain > 0 &&
+      (gain >= 0.10 || rel_gain >= 0.50)
+  }
   fit_plot <- if (use_full) fit_full else fit_add
   fit_plot_ml <- if (use_full) fit_full_ml else fit_add_ml
   used_model <- if (use_full) sprintf("full s(b1)+s(b2)+ti(b1,b2) [k=(%d,%d;%d)]", k1_base, k2_base, k_int) else sprintf("additive s(b1)+s(b2) [k=(%d,%d)]", k1_add, k2_add)
@@ -1879,59 +1907,29 @@ analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
     if (is.null(y_fit) || is.null(mu)) NA_real_ else suppressWarnings(stats::cor(y_fit, mu, method = "spearman", use = "complete.obs"))
   }
 
-  p_ml <- lrt_p_ml_nosel(f_add, f_full, yi$family, d)
-
-  # Bootstrapped Interaction Test
+  p_ml <- if (GAM_INTERACTION) lrt_p_ml_nosel(f_add, f_full, yi$family, d) else NA_real_
   p_boot <- NA_real_
-  p_for_fdr <- p_ml
-  if (DO_BOOT) {
-    p_boot <- lrt_boot_gam(
-      fit_null = fit_add_ml,
-      form_null = f_add,
-      form_alt  = f_full,
-      family    = yi$family,
-      data      = d,
-      B         = BOOT_B,
-      method    = "ML",
-      select    = TRUE,
-      is_two_col = is_two_col,
-      trials     = if (is_two_col) d$M else NULL,
-      is_ordinal = isTRUE(yi$is_ordinal),
-      levels     = yi$levels %||% NULL
+  if (GAM_INTERACTION && DO_BOOT && !is.null(fit_add_ml)) {
+    bootstrap_interaction <- function(B) lrt_boot_gam(
+      fit_null = fit_add_ml, form_null = f_add, form_alt = f_full,
+      family = yi$family, data = d, B = B, method = "ML", select = TRUE,
+      is_two_col = is_two_col, trials = if (is_two_col) d$M else NULL,
+      is_ordinal = isTRUE(yi$is_ordinal), levels = yi$levels
     )
-    
-    if (!is.na(p_boot) && p_boot <= 0.01) {
+    p_boot <- bootstrap_interaction(BOOT_B)
+    if (is.finite(p_boot) && p_boot <= 0.01) {
       message(sprintf("Small bootstrap p-value for %s (p=%.3f). Extending B to 1000...\n", v_name, p_boot))
-      
-      p_boot_high <- lrt_boot_gam(
-        fit_null = fit_add_ml,
-        form_null = f_add,
-        form_alt  = f_full,
-        family    = yi$family,
-        data      = d,
-        B         = 1000,
-        method    = "ML",
-        select    = TRUE,
-        is_two_col = is_two_col,
-        trials     = if (is_two_col) d$M else NULL,
-        is_ordinal = isTRUE(yi$is_ordinal),
-        levels     = yi$levels %||% NULL
-      )
-      
-      # Use the high-res p-value
-      p_boot <- p_boot_high
+      p_boot <- bootstrap_interaction(1000L)
     }
-    
-    p_for_fdr <- if (is.finite(p_boot)) p_boot else p_ml
-    
   }
+  p_for_fdr <- if (is.finite(p_boot)) p_boot else p_ml
 
   # R2 Calculation (McFadden for non-Gaussian)
   r2_label <- "McFadden"
   r2_val <- NA_real_
   try(
     {
-      if (!is_two_col && inherits(yi$family, "family") && yi$family$family == "gaussian") {
+      if (gaussian_response) {
         y_obs <- as.numeric(d$y)
         mu_hat <- as.numeric(fitted(fit_plot))
         if (length(y_obs) > 0) {
@@ -2062,35 +2060,6 @@ analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
     clin_res <- clinical_metrics_from_score(as.integer(d$y > 0), p_oof, frac = 0.20)
   }
 
-  if (!is.null(geom$Xstd) && is.function(geom$Xstd$inv)) {
-    UB <- as.data.frame(geom$Xstd$inv(geom$UD$grid$u1, geom$UD$grid$u2))
-    names(UB) <- c("b1", "b2")
-  } else {
-    UB <- geom$gridX_sq[, c("b1", "b2")]
-  }
-  pU <- predict(fit_plot, newdata = UB, type = "response")
-  pB <- predict(fit_plot, newdata = geom$gridB_full, type = "response")
-  
-  if (isTRUE(yi$is_ordinal) && is.matrix(pU) && !is.null(yi$levels)) {
-    pU <- as.numeric(pU %*% yi$levels)
-    pB <- as.numeric(pB %*% yi$levels)
-  } else {
-    pU <- as.numeric(pU)
-    pB <- as.numeric(pB)
-    if (!is_two_col && !is.null(yi$inv) && is.function(yi$inv)) {
-      pU <- yi$inv(pU)
-      pB <- yi$inv(pB)
-    }
-  }
-  
-  fields <- list(
-    Fstd  = data.frame(u1 = geom$UD$grid$u1, u2 = geom$UD$grid$u2, p = pU),
-    Fbase = data.frame(b1 = geom$gridB_full$b1, b2 = geom$gridB_full$b2, p = pB),
-    Fsq   = data.frame(u1 = geom$UD$grid$u1, u2 = geom$UD$grid$u2, p = pU)
-  )
-  fields$Fstd$p[!geom$mask_sq] <- NA
-  fields$Fbase$p[!geom$mask_hull] <- NA
-
   y_pts_full <- if (is_two_col) d$ys / d$M else if (!is.null(yi$inv)) yi$inv(d$y) else d$y
   if (!is.null(Uobs)) {
     mask_g <- in_whitened_geom(Uobs)
@@ -2129,7 +2098,7 @@ analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
 
   met_row <- data.table::data.table(
     var = v_name, n = nrow(d), n_pos = n_pos, K = K, family = if (inherits(yi$family, "family")) yi$family$family else "other",
-    transform = yi$label, model_plotted = used_model,
+    transform = yi$label, model_plotted = used_model, interaction_evaluated = GAM_INTERACTION,
     dev_expl_add = de_add, dev_expl_full = de_full, dev_expl_gain = gain, edf_used = edf_used, k_index_min_used = kmin_used, spearman_rho_used = rho_s,
     dAIC_add_to_full = dAIC, aic_weight_full = akaike_weight(dAIC), odds_full_to_add = akaike_odds(dAIC),
     p_for_fdr = p_for_fdr, p_ml_nosel = p_ml, p_boot_interaction = p_boot,
@@ -2157,7 +2126,8 @@ analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
   )
 
   job <- list(
-    key = v_name, label = v_name, fields = fields, points = pts, caption = yi$label, geom = geom,
+    key = v_name, label = v_name, points = pts, caption = yi$label,
+    restore = yi$restore, levels = if (isTRUE(yi$is_ordinal)) yi$levels,
     sub_stats = list(n = nrow(d), n_pos = n_pos, K = K, de_add = de_add, de_full = de_full, edf = edf_used, kmin = kmin_used, rho = rho_s, r2_lbl = r2_label, r2_val = r2_val, dAIC = dAIC, used_model = used_model, p_LRT = p_ml),
     oof_stats = list(name = oof_metric, point = oof_point, lo = oof_lo, hi = oof_hi, p = p_rank, auprc = oof_auprc_point, auprg = oof_auprg_point, pr80 = pr_metrics$pr80_20, dpp = pr_metrics$delta_pp),
     calib_stats = list(int = calib_intercept, slope = calib_slope, brier = calib_brier, ece = calib_ece, bins = calib_nbins, n_total = calib_ntotal),
@@ -2343,19 +2313,20 @@ if (!requireNamespace("digest", quietly = TRUE)) {
 pass1_cache_config_names <- intersect(
   c(
     "K", "FIT_TIMEOUT", "DO_BOOT", "BOOT_B", "OOF_BOOT_B",
-    "OOF_MAX_PAIRS", "OOF_PERM_B", "PLOT_FILTER_BY_OOF_LOW",
-    "PLOT_OOF_LOW_MIN"
+    "OOF_MAX_PAIRS", "OOF_PERM_B"
   ),
   ls(envir = .GlobalEnv)
 )
 pass1_cache_config <- mget(pass1_cache_config_names, envir = .GlobalEnv, inherits = TRUE)
 pass1_cache_signature <- digest::digest(
   list(
-    cache_version = 1L,
+    cache_version = 2L,
+    interaction = GAM_INTERACTION,
     DX = DX,
     XR = XR,
     U_DX = U_DX,
-    geom = geom,
+    grid_size = c(nrow(geom$UD$grid), nrow(geom$gridB_full)),
+    folds = folds_all,
     overrides = OVR,
     work_items = work_items,
     config = pass1_cache_config,
@@ -2377,74 +2348,9 @@ pass1_checkpoint_name <- function(item) {
   paste0(item_stub, "_", item_hash, ".rds")
 }
 
-expected_checkpoint_names <- vapply(work_items, pass1_checkpoint_name, character(1))
 pass1_checkpoint_dir <- file.path(pass1_checkpoint_root, pass1_cache_signature)
-
-# A previous script revision used source-reference metadata in the signature,
-# so harmless edits could orphan an otherwise complete cache. Adopt a legacy
-# directory only when it contains the exact full current work-item set. A
-# stable manifest then prevents reuse after genuine data/configuration changes.
-candidate_dirs <- list.dirs(pass1_checkpoint_root, recursive = FALSE, full.names = TRUE)
-candidate_coverage <- if (length(candidate_dirs)) {
-  vapply(candidate_dirs, function(candidate_dir) {
-    sum(file.exists(file.path(candidate_dir, expected_checkpoint_names)))
-  }, integer(1))
-} else {
-  integer(0)
-}
-
-manifest_path_for <- function(candidate_dir) file.path(candidate_dir, "checkpoint_manifest.rds")
-manifest_matches <- if (length(candidate_dirs)) {
-  vapply(candidate_dirs, function(candidate_dir) {
-    manifest_path <- manifest_path_for(candidate_dir)
-    if (!file.exists(manifest_path)) return(FALSE)
-    manifest <- tryCatch(base::readRDS(manifest_path), error = function(e) NULL)
-    !is.null(manifest) && identical(manifest$stable_signature, pass1_cache_signature)
-  }, logical(1))
-} else {
-  logical(0)
-}
-
-if (any(manifest_matches)) {
-  matching_dirs <- candidate_dirs[manifest_matches]
-  matching_coverage <- candidate_coverage[manifest_matches]
-  pass1_checkpoint_dir <- matching_dirs[[which.max(matching_coverage)]]
-} else {
-  target_coverage <- if (pass1_checkpoint_dir %in% candidate_dirs) {
-    candidate_coverage[[match(pass1_checkpoint_dir, candidate_dirs)]]
-  } else {
-    0L
-  }
-  legacy_full <- candidate_dirs[
-    candidate_coverage == length(work_items) &
-      !file.exists(vapply(candidate_dirs, manifest_path_for, character(1)))
-  ]
-
-  if (!plane_run && target_coverage == 0L && length(legacy_full) == 1L) {
-    pass1_checkpoint_dir <- legacy_full[[1L]]
-    base::saveRDS(
-      list(
-        stable_signature = pass1_cache_signature,
-        work_items_signature = digest::digest(work_items, algo = "xxhash64"),
-        adopted_at = Sys.time()
-      ),
-      manifest_path_for(pass1_checkpoint_dir)
-    )
-    message(
-      "Adopting complete legacy Pass 1 cache: ", pass1_checkpoint_dir,
-      " (", length(work_items), "/", length(work_items), " items)"
-    )
-  }
-}
-
 dir.create(pass1_checkpoint_dir, recursive = TRUE, showWarnings = FALSE)
-pass1_checkpoint_payload_signature <- basename(pass1_checkpoint_dir)
-
-pass1_checkpoint_path <- function(item) {
-  file.path(pass1_checkpoint_dir, pass1_checkpoint_name(item))
-}
-
-checkpoint_paths <- vapply(work_items, pass1_checkpoint_path, character(1))
+checkpoint_paths <- file.path(pass1_checkpoint_dir, vapply(work_items, pass1_checkpoint_name, character(1)))
 checkpoint_exists <- file.exists(checkpoint_paths)
 pending_indices <- which(!checkpoint_exists)
 
@@ -2485,7 +2391,7 @@ progressr::with_progress({
         checkpoint_tmp <- paste0(checkpoint_path, ".tmp-", Sys.getpid())
         on.exit(unlink(checkpoint_tmp, force = TRUE), add = TRUE)
         base::saveRDS(
-          list(signature = pass1_checkpoint_payload_signature, item = item, result = out),
+          list(signature = pass1_cache_signature, item = item, result = out),
           checkpoint_tmp,
           compress = "gzip"
         )
@@ -2505,14 +2411,6 @@ progressr::with_progress({
   }
 })
 
-# Stream completed checkpoints into the compact metrics table and individual
-# plot-job files. At no point are all fitted objects resident in memory.
-job_dir_abs <- normalizePath(
-  file.path(OUTPUTS_DIR, OUT_SUBDIR, "plot_jobs"),
-  mustWork = FALSE
-)
-dir.create(job_dir_abs, recursive = TRUE, showWarnings = FALSE)
-
 read_pass1_checkpoint <- function(path, attempts = 3L) {
   last_error <- NULL
   for (attempt in seq_len(attempts)) {
@@ -2520,13 +2418,17 @@ read_pass1_checkpoint <- function(path, attempts = 3L) {
       last_error <<- e
       NULL
     })
-    if (!is.null(payload) && identical(payload$signature, pass1_checkpoint_payload_signature)) {
+    if (!is.null(payload) && identical(payload$signature, pass1_cache_signature)) {
       return(payload)
     }
     if (attempt < attempts) Sys.sleep(0.2 * attempt)
   }
   detail <- if (is.null(last_error)) "signature mismatch" else conditionMessage(last_error)
   stop(sprintf("Could not read Pass 1 checkpoint: %s (%s)", path, detail), call. = FALSE)
+}
+
+plane_model_label <- function(label, axes) {
+  gsub("b1", axes[1L], gsub("b2", axes[2L], label, fixed = TRUE), fixed = TRUE)
 }
 
 metric_parts <- list()
@@ -2543,20 +2445,21 @@ for (checkpoint_index in seq_along(checkpoint_paths)) {
   checkpoint_results <- Filter(Negate(is.null), checkpoint_results)
 
   for (one_result in checkpoint_results) {
+    if (plane_run) {
+      label <- plane_model_label(one_result$metrics$model_plotted, plane_axes)
+      data.table::set(one_result$metrics, j = "model_plotted", value = label)
+    }
     metric_parts[[length(metric_parts) + 1L]] <- one_result$metrics
 
     job <- one_result$job
-    if (plane_run) job$plane_axes <- plane_axes
     nm <- job$key
-    job_path <- file.path(job_dir_abs, paste0("job_", nm, ".rds"))
-    base::saveRDS(job, job_path, compress = "gzip")
-    job_files <- c(job_files, job_path)
+    job_files[nm] <- checkpoint_paths[[checkpoint_index]]
 
     if (is_dx_mode || is_cl_mode) {
       DX_FITS[[nm]] <- one_result$fit
       DX_PREV[[nm]] <- mean(job$points$y, na.rm = TRUE)
-      DX_USED_MODEL[[nm]] <- job$sub_stats$used_model
-      DX_FIELDS[[nm]] <- job$fields
+      DX_USED_MODEL[[nm]] <- one_result$metrics$model_plotted
+      DX_FIELDS[[nm]] <- surface_fields(one_result$fit, job, geom)
     }
   }
 
@@ -2567,7 +2470,6 @@ for (checkpoint_index in seq_along(checkpoint_paths)) {
   if (checkpoint_index %% 10L == 0L) gc(verbose = FALSE)
 }
 
-job_files <- unique(job_files)
 MET <- if (length(metric_parts)) {
   data.table::rbindlist(metric_parts, fill = TRUE)
 } else {
@@ -2585,6 +2487,7 @@ if (length(job_files) > 0L && (is_dx_mode || is_cl_mode)) {
     file.path(OUT_SUBDIR, paste0(prefix, "_gam_fits.rds"))
   )
   saveRDS(DX_FIELDS, file.path(OUT_SUBDIR, paste0(prefix, "_fields.rds")))
+  if (plane_run) rm(DX_FITS, DX_FIELDS)
 }
 
 if (nrow(MET) > 0) {
@@ -2632,7 +2535,7 @@ filter_plot_jobs_by_oof_low <- function(job_files,
     return(character(0))
   }
   
-  keys <- sub("^job_", "", sub("\\.rds$", "", basename(job_files)))
+  keys <- names(job_files)
   metric_index <- match(keys, as.character(MET_dt$var))
   oof_low <- rep(NA_real_, length(keys))
   ok_match <- !is.na(metric_index)
@@ -2667,22 +2570,7 @@ plot_worker <- function(job, OUT_SUBDIR, MET_dt = NULL, OOF_PERM_B = 200) {
   nm <- job$key
   display_nm <- job$label %||% nm
   s <- job$sub_stats
-  
-  q_oof_val <- NA_real_
-  q_model_val <- NA_real_
-  
-  if (!is.null(MET_dt)) {
-    # Fetch Q for OOF
-    if ("q_oof" %in% names(MET_dt)) {
-      row_q <- MET_dt[var == nm, q_oof]
-      if (length(row_q)) q_oof_val <- row_q[1]
-    }
-    # Fetch Q for Interaction (Model)
-    if ("q_model" %in% names(MET_dt)) {
-      row_qm <- MET_dt[var == nm, q_model]
-      if (length(row_qm)) q_model_val <- row_qm[1]
-    }
-  }
+  if (!is.null(job$plane_axes)) s$used_model <- plane_model_label(s$used_model, job$plane_axes)
   
   # --- 1. Data Scaling & Limits ---
   scale_factor <- 1.0
@@ -2720,7 +2608,6 @@ plot_worker <- function(job, OUT_SUBDIR, MET_dt = NULL, OOF_PERM_B = 200) {
   # --- 2. Subtitle Construction ---
   
   # A. Model Stats
-  star <- if (is.finite(s$p_LRT) && s$p_LRT < 0.05) " ★" else ""
   r2_txt <- if (!is.null(s$r2_lbl) && is.finite(s$r2_val)) sprintf(" | %s=%.3f", s$r2_lbl, s$r2_val) else ""
   
   n_plus_txt <- ""
@@ -2732,16 +2619,17 @@ plot_worker <- function(job, OUT_SUBDIR, MET_dt = NULL, OOF_PERM_B = 200) {
     sprintf("n=%d%s, K=%d  |  model=%s",
             as.integer(s$n), n_plus_txt, as.integer(s$K), s$used_model),
     "\n",
-    "Dev.expl(add/full)=", sprintf("%.3f/%.3f", s$de_add, s$de_full),
+    if (GAM_INTERACTION) sprintf("Dev.expl(add/full)=%.3f/%.3f", s$de_add, s$de_full) else sprintf("Dev.expl=%.3f", s$de_add),
     " | EDF_used=", sprintf("%.1f", s$edf),
     " | k-index(min)=", ifelse(is.finite(s$kmin), sprintf("%.3f", s$kmin), "NA"),
     " | ρ_s=", ifelse(is.finite(s$rho), sprintf("%.3f", s$rho), "NA"),
-    r2_txt, "\n",
-    "ΔAIC(add→full)=", ifelse(is.finite(s$dAIC), sprintf("%.1f", s$dAIC), "NA"),
-    " | LRT p=", ifelse(is.finite(s$p_LRT), formatC(s$p_LRT, digits = 2, format = "e"), "NA"),
-    star
+    r2_txt
   )
-  
+  if (GAM_INTERACTION) {
+    base_txt <- paste0(base_txt, sprintf("\nΔAIC(add→full)=%.1f | LRT p=%.2e", s$dAIC, s$p_LRT),
+                       if (is.finite(s$p_LRT) && s$p_LRT < 0.05) " ★" else "")
+  }
+
   o <- job$oof_stats
 
   # B. OOF P-values & Q-values
@@ -2829,7 +2717,7 @@ plot_worker <- function(job, OUT_SUBDIR, MET_dt = NULL, OOF_PERM_B = 200) {
   
   # --- 3. Plot Generation ---
   
-  P2d <- plots_for_cont(job$fields, job$geom, display_nm, base_txt, job$caption, job$points, lims_override = lims_override)
+  P2d <- plots_for_cont(job$fields, display_nm, base_txt, job$caption, job$points, lims_override = lims_override)
   if (!is.null(job$plane_axes)) {
     ax <- job$plane_axes
     P2d$p_base <- P2d$p_base + ggplot2::labs(x = ax[1], y = ax[2])
@@ -2906,22 +2794,7 @@ message("Pass 2: Plotting...")
 # --------- Pass 2: Plotting (Full Parallel) ----------
 if (length(job_files) > 0L) {
 
-  read_plot_job <- function(path, attempts = 5L) {
-    last_error <- NULL
-    for (attempt in seq_len(attempts)) {
-      job <- tryCatch(readRDS(path), error = function(e) {
-        last_error <<- e
-        NULL
-      })
-      if (!is.null(job)) return(job)
-      if (attempt < attempts) Sys.sleep(0.2 * attempt)
-    }
-    stop(sprintf(
-      "Could not read serialized plot job after %d attempts: %s (%s)",
-      attempts, path, conditionMessage(last_error)
-    ), call. = FALSE)
-  }
-  
+  plot_axes <- if (plane_run) plane_axes
   job_files <- filter_plot_jobs_by_oof_low(job_files, MET_dt, tag = "pass2")
   
   if (length(job_files) > 0L) {
@@ -2936,7 +2809,10 @@ if (length(job_files) > 0L) {
           if (requireNamespace("RhpcBLASctl", quietly = TRUE)) RhpcBLASctl::blas_set_num_threads(1)
           data.table::setDTthreads(1)
           
-          job_data <- read_plot_job(fpath)
+          result <- read_pass1_checkpoint(fpath)$result[[1L]]
+          job_data <- result$job
+          job_data$plane_axes <- plot_axes
+          job_data$fields <- surface_fields(result$fit, job_data, geom)
           
           tryCatch(plot_worker(job_data, OUT_SUBDIR, MET_dt), error = function(e) {
             message(sprintf("Error plotting %s: %s", job_data$key, e$message))
@@ -2945,6 +2821,7 @@ if (length(job_files) > 0L) {
           p()
           NULL
         }, 
+        future.packages = "mgcv",
         future.seed = TRUE
       ))
     })
