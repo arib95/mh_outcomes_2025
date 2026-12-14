@@ -6,6 +6,8 @@ Analysis code for Ribeiro and Novais (2026).
 
 Code archive [10.5281/zenodo.25186355](https://doi.org/10.5281/zenodo.25186355) ([all versions](https://doi.org/10.5281/zenodo.18002563)).
 
+Tables and figures [10.5281/zenodo.25190735](https://doi.org/10.5281/zenodo.25190735).
+
 The analyses compare uniform weighting of all items with TwoNN selection and weighting. Generalised additive models use two or three robust principal components of the ordinal responses.
 
 | Cohort | Configuration | Tables and figures |
