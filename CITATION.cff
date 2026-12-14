@@ -6,8 +6,10 @@ authors:
   - family-names: Ribeiro
     given-names: Afonso Dinis
     orcid: "https://orcid.org/0009-0009-8517-9292"
-version: "2026-07-24"
-date-released: 2026-07-24
-doi: 10.5281/zenodo.18002563
+version: "14-12-2026"
+date-released: 2026-12-14
+commit: "54161d783050149d1cd15fd6e99445e44f209c0a"
+doi: 10.5281/zenodo.25186355
 repository-code: "https://github.com/arib95/mh_outcomes_2025"
+repository-artifact: "https://github.com/arib95/mh_outcomes_2025/releases/tag/14-12-2026"
 license: AGPL-3.0-or-later
