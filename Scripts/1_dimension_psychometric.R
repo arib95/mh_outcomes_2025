@@ -2659,6 +2659,7 @@ if (!BASE_DECOMP_METHOD %in% c("robust_pca", "pca")) {
   stop("Unknown BASE_DECOMP_METHOD: ", BASE_DECOMP_METHOD)
 }
 
+if (!isTRUE(SETUP_CFG$prepare_components)) {
 max_k <- min(nrow(Z) - 1L, ncol(Z))
 
 cat(sprintf("[PCA dbg] nrow(Z)=%d ncol(Z)=%d max_k=%d | requested BASE_DIM=%d M_STAR_FIXED=%d\n",
@@ -3482,6 +3483,7 @@ if (DX_AVAILABLE && !is.null(DX_wide) && ncol(DX_wide) > 0) {
 } else {
   message("[dx] Enrichment by diagnosis disabled: DX set as optional.")
 }
+}
 # ------------------------------------------------------------------------------
 # Encoding & geometry
 # ------------------------------------------------------------------------------
@@ -3688,6 +3690,7 @@ build_geometry <- function(Base_A, GRID_N_B = 300, GRID_N_U = 300) {
   )
 }
 
+if (!isTRUE(SETUP_CFG$prepare_components)) {
 # Basic objects
 Z_A    <- Z
 
@@ -5462,4 +5465,5 @@ if (!is.null(varmap)) {
   }
 } else {
   msgf("[biplot] varmap missing; skipping biplots.")
+}
 }

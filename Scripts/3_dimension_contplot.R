@@ -6,12 +6,12 @@
 #   Expects input data frames: Base_A (n x 2), fold_id (optional), and geometry object 'geom'.
 
 options(future.debug = FALSE)
-progressr::handlers(global = TRUE)
 
 # ==============================================================================
 # 0. Initialisation & Mode Checking
 # ==============================================================================
 
+if (!isTRUE(SETUP_CFG$prepare_components)) {
 target_name <- basename(behaviour_csv)
 
 is_dx_mode <- identical(target_name, "wide_diagnoses.csv") || identical(OUT_SUBDIR, "wide_diagnoses")
@@ -36,6 +36,7 @@ if (!plane_run && is_dx_mode) {
     message("Cluster mode detected. Executing cluster membership mapping.")
     behaviour_csv <- "out/cluster_membership_all_participants.csv"
     OUT_SUBDIR <- "clusters"
+}
 }
 
 msgf <- function(...) message(sprintf(...))
@@ -129,6 +130,7 @@ char_to_num <- function(v) {
   if (prop_num >= 0.80) v2 else v
 }
 
+if (!isTRUE(SETUP_CFG$prepare_components)) {
 B <- Base_A
 pid <- rownames(B)
 base_dt <- data.table::data.table(
@@ -234,6 +236,7 @@ if (!is.null(geom$U)) {
 
 folds_all <- if (exists("fold_id")) fold_id[match(DX$participant_id, pid)] else rep(1L, nrow(DX))
 K <- length(unique(folds_all))
+}
 
 in_whitened_geom <- function(U) {
   if ("insq" %in% names(U)) {
@@ -2146,6 +2149,7 @@ analyse_model_kernel <- function(d, yi, v_name, geom, Uobs, XR, is_two_col, K) {
 # 9. Execution: Run All Variables
 # ==============================================================================
 
+if (!isTRUE(SETUP_CFG$prepare_components)) {
 num_cols <- names(DX)[vapply(DX, is.numeric, logical(1))]
 vars <- if (exists("vars_keep") && !is.null(vars_keep)) vars_keep else setdiff(num_cols, c("b1", "b2"))
 OVR <- get_model_overrides(vars, DX)
@@ -2840,4 +2844,5 @@ if (is_first_run) {
   behaviour_csv <- restore_csv
   OUT_SUBDIR <- restore_subdir
   message("First run complete. Re-source dimension_contplot to run desired analyses.")
+}
 }

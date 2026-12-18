@@ -59,6 +59,16 @@ configure_future_plan <- function(workers) {
   if (!isTRUE(future::nbrOfWorkers() == workers)) {
     stop("The future plan did not provision the requested worker count.")
   }
+  if (workers > 1L) {
+    pids <- future.apply::future_lapply(seq_len(workers), function(i) {
+      omp <- file.path(R.home("lib"), "libomp.dylib")
+      if (file.exists(omp)) dyn.load(omp, local = FALSE)
+      configure_worker_threads(1L, 1L)
+      loadNamespace("mgcv")
+      Sys.getpid()
+    }, future.scheduling = 1, future.seed = NULL)
+    if (length(unique(unlist(pids))) != workers) stop("Worker initialisation incomplete.")
+  }
   invisible(workers)
 }
 
@@ -155,7 +165,7 @@ suppressPackageStartupMessages({
 
 # General / logging / outputs
 VERBOSE        <- FALSE
-OUTPUTS_DIR    <- "out"
+OUTPUTS_DIR    <- if (is.null(SETUP_CFG$output_dir)) "out" else SETUP_CFG$output_dir
 PNG_DPI        <- 300L
 SAVE_IMAGES    <- TRUE
 SAVE_PLOT_RDS  <- TRUE
