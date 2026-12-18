@@ -225,15 +225,92 @@ check_component_planes <- function(dirs, reference) {
   }
 }
 
+export_checkpoint <- function(path, from, to) {
+  checkpoint <- base::readRDS(file.path(from, path))
+  stopifnot(identical(checkpoint$signature, basename(dirname(path))),
+            length(checkpoint$result) == 1L)
+  result <- checkpoint$result[[1L]]
+  stopifnot(inherits(result$fit, "gam"), nrow(result$job$points) > 0L)
+  checkpoint$result[[1L]]$fit <- portable_gam(result$fit)
+  target <- file.path(to, path)
+  base::saveRDS(checkpoint, target)
+  restored <- base::readRDS(target)
+  raw <- serialize(restored, NULL)
+  for (marker in c("OUTPUTS_DIR", "owner_session_uuid", "pass1_checkpoint_root", "participant_id")) {
+    if (length(grepRaw(marker, raw, fixed = TRUE))) stop("Session data in ", path, ": ", marker)
+  }
+  saved <- restored$result[[1L]]
+  predict_at_points <- function(fit)
+    stats::predict(fit, newdata = result$job$points[, c("b1", "b2")], type = "response", se.fit = TRUE)
+  if (!identical(coef(result$fit), coef(saved$fit)) ||
+      !identical(predict_at_points(result$fit), predict_at_points(saved$fit)))
+    stop("Predictions changed in ", path)
+  result$job$key
+}
+
+export_component_run <- function(cohort, from, archive, script_dir) {
+  if (!grepl("\\.zip$", archive) || file.exists(archive))
+    stop("Supply a new ZIP filename.")
+  from <- normalizePath(from, mustWork = TRUE)
+  archive <- file.path(normalizePath(dirname(archive), mustWork = TRUE), basename(archive))
+  work <- tempfile("components-")
+  to <- file.path(work, cohort)
+  dir.create(to, recursive = TRUE, mode = "0700")
+  on.exit(unlink(work, recursive = TRUE), add = TRUE)
+  SETUP_CFG <- list(prepare_components = TRUE, output_dir = to)
+  setup <- if (cohort == "TCP") "0_setup_TCP.R" else "0_setup.R"
+  source(file.path(script_dir, setup), local = TRUE)
+  on.exit(future::plan(future::sequential), add = TRUE)
+  source(file.path(script_dir, "3_dimension_contplot.R"), local = TRUE)
+  files <- list.files(from, pattern = "\\.(csv|rds|png|pdf)$", recursive = TRUE)
+  checkpoints <- grep("/pass1_checkpoints/[^/]+/[^/]+\\.rds$", files, value = TRUE)
+  models <- files[basename(files) == "dx_gam_fits.rds"]
+  comparisons <- data.table::fread(file.path(from, "component_discrimination.csv"), sep = ";", dec = ",")
+  for (arm in c("uniform", "weighted")) {
+    map <- base::readRDS(file.path(from, arm, "map.rds"))
+    stopifnot(identical(map$cohort, cohort), identical(map$weighting, arm))
+  }
+  stopifnot(length(models) == 6L, length(checkpoints) == 3L * nrow(comparisons))
+  for (folder in unique(dirname(files)))
+    dir.create(file.path(to, folder), recursive = TRUE, showWarnings = FALSE)
+  copy <- setdiff(files, c(checkpoints, models))
+  stopifnot(all(file.copy(file.path(from, copy), file.path(to, copy))))
+  keys <- future.apply::future_lapply(checkpoints, export_checkpoint, from = from, to = to,
+                                     future.packages = "mgcv", future.seed = FALSE,
+                                     future.globals = list(portable_gam = portable_gam))
+  for (path in models) {
+    dx <- base::readRDS(file.path(from, path))
+    in_plane <- dirname(dirname(dirname(checkpoints))) == dirname(path)
+    paths <- setNames(checkpoints[in_plane], unlist(keys[in_plane], use.names = FALSE))
+    stopifnot(setequal(names(paths), names(dx$fits)), !anyDuplicated(names(paths)))
+    for (key in names(dx$fits)) {
+      fit <- base::readRDS(file.path(to, paths[[key]]))$result[[1L]]$fit
+      stopifnot(identical(coef(dx$fits[[key]]), coef(fit)))
+      dx$fits[[key]] <- fit
+    }
+    base::saveRDS(dx, file.path(to, path))
+  }
+  temp <- tempfile(tmpdir = dirname(archive), fileext = ".zip")
+  on.exit(unlink(temp), add = TRUE)
+  zip::zip(temp, files = file.path(cohort, files), root = work, include_directories = FALSE)
+  stopifnot(identical(sort(zip::zip_list(temp)$filename), sort(file.path(cohort, files))),
+            !file.exists(archive), file.rename(temp, archive))
+  message(cohort, ": ", length(checkpoints), " checkpoints, ", length(files), " files")
+}
+
 if (sys.nframe() == 0L) {
   options(warn = 1L)
   args <- commandArgs(trailingOnly = TRUE)
-  if (length(args) != 3L || !args[1] %in% c("LA5c", "TCP"))
-    stop("Usage: Rscript --vanilla Scripts/tools/component_planes.R LA5c|TCP data_dir output_dir")
-  cohort <- args[1]
-  data_dir <- normalizePath(args[2], mustWork = TRUE)
   script_file <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
   script_dir <- dirname(dirname(normalizePath(script_file, mustWork = TRUE)))
+  if (length(args) == 4L && args[1] == "--archive" && args[2] %in% c("LA5c", "TCP")) {
+    export_component_run(args[2], args[3], args[4], script_dir)
+    quit(save = "no")
+  }
+  if (length(args) != 3L || !args[1] %in% c("LA5c", "TCP"))
+    stop("Usage: component_planes.R LA5c|TCP data_dir output_dir or --archive LA5c|TCP run_dir archive.zip")
+  cohort <- args[1]
+  data_dir <- normalizePath(args[2], mustWork = TRUE)
   setup <- if (cohort == "TCP") "0_setup_TCP.R" else "0_setup.R"
   required <- c("item_response_schema", "psychometric_matrix", "wide_diagnoses")
   if (cohort == "LA5c") required <- c(required, "health", "med_poly", "barratt", "hopkins", "bprs")

@@ -1017,6 +1017,20 @@ fit_gam_safe <- function(form, family, data, method = "REML", gamma_val = 1.8) {
   fx
 }
 
+portable_gam <- function(fit) {
+  if (identical(fit$family$family, "binomial") && identical(fit$family$link, "logit"))
+    fit$family <- stats::binomial()
+  for (field in c("formula", "terms", "pterms", "pred.formula")) {
+    if (inherits(fit[[field]], "formula")) environment(fit[[field]]) <- globalenv()
+  }
+  terms <- attr(fit$model, "terms")
+  if (inherits(terms, "formula")) {
+    environment(terms) <- globalenv()
+    attr(fit$model, "terms") <- terms
+  }
+  fit
+}
+
 trim_gam_safe <- function(fit, keep_model = TRUE) {
   fn <- try(getFromNamespace("trim.gam", "mgcv"), silent = TRUE)
   if (is.function(fn)) {
@@ -2392,6 +2406,9 @@ progressr::with_progress({
           }
         )
 
+        if (plane_run) {
+          for (j in seq_along(out)) out[[j]]$fit <- portable_gam(out[[j]]$fit)
+        }
         checkpoint_tmp <- paste0(checkpoint_path, ".tmp-", Sys.getpid())
         on.exit(unlink(checkpoint_tmp, force = TRUE), add = TRUE)
         base::saveRDS(
