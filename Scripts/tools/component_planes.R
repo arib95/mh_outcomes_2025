@@ -307,8 +307,10 @@ if (sys.nframe() == 0L) {
     export_component_run(args[2], args[3], args[4], script_dir)
     quit(save = "no")
   }
+  complete_cases <- "--complete-cases" %in% args
+  if (complete_cases) args <- args[args != "--complete-cases"]
   if (length(args) != 3L || !args[1] %in% c("LA5c", "TCP"))
-    stop("Usage: component_planes.R LA5c|TCP data_dir output_dir or --archive LA5c|TCP run_dir archive.zip")
+    stop("Usage: component_planes.R LA5c|TCP data_dir output_dir [--complete-cases] or --archive LA5c|TCP run_dir archive.zip")
   cohort <- args[1]
   data_dir <- normalizePath(args[2], mustWork = TRUE)
   setup <- if (cohort == "TCP") "0_setup_TCP.R" else "0_setup.R"
@@ -324,6 +326,7 @@ if (sys.nframe() == 0L) {
   folders <- c(uniform = file.path(output_dir, "uniform"), weighted = file.path(output_dir, "weighted"))
   SETUP_CFG <- list(prepare_components = TRUE, output_dir = folders[["weighted"]])
   source(file.path(script_dir, setup))
+  if (complete_cases) MAX_PARTICIPANT_MISSING_PROP <- 0
   tryCatch({
     stopifnot(!GAM_INTERACTION, !TREAT_ORDINALS_AS_NOMINAL, BASE_DECOMP_METHOD == "robust_pca",
               WEIGHTING_MODE == "id_guided", CV_FOLDS == 5L, OOF_SEED == 42L)
@@ -333,6 +336,7 @@ if (sys.nframe() == 0L) {
     BASE_DIM <- M_STAR_FIXED <- 3L
     message(cohort, ": ordinal coding and TwoNN")
     source(file.path(script_dir, "1_dimension_psychometric.R"))
+    if (complete_cases && anyNA(X_pred)) stop("Incomplete responses remain after complete-case selection.")
     gam_script <- file.path(script_dir, "3_dimension_contplot.R")
     source(gam_script)
     SETUP_CFG$prepare_components <- FALSE
