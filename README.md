@@ -4,9 +4,9 @@ Analysis code for Ribeiro and Novais (2026).
 
 ## [23 December 2026](https://github.com/arib95/mh_outcomes_2025/releases/tag/23-12-2026)
 
-Code [10.5281/zenodo.25692088](https://doi.org/10.5281/zenodo.25692088).
+Code [10.5281/zenodo.25699728](https://doi.org/10.5281/zenodo.25699728).
 
-LA5c and TCP results [10.5281/zenodo.25692059](https://doi.org/10.5281/zenodo.25692059).
+LA5c and TCP results [10.5281/zenodo.25699726](https://doi.org/10.5281/zenodo.25699726).
 
 ## Licence
 
