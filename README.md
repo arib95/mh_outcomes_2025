@@ -2,11 +2,11 @@
 
 Analysis code for Ribeiro and Novais (2026).
 
-## [18 December 2026](https://github.com/arib95/mh_outcomes_2025/releases/tag/18-12-2026)
+## [23 December 2026](https://github.com/arib95/mh_outcomes_2025/releases/tag/23-12-2026)
 
-Code [10.5281/zenodo.25394311](https://doi.org/10.5281/zenodo.25394311).
+Code [10.5281/zenodo.25692088](https://doi.org/10.5281/zenodo.25692088).
 
-LA5c and TCP results [10.5281/zenodo.25393757](https://doi.org/10.5281/zenodo.25393757).
+LA5c and TCP results [10.5281/zenodo.25692059](https://doi.org/10.5281/zenodo.25692059).
 
 ## Licence
 
