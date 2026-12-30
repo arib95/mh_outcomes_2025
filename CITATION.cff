@@ -1,14 +1,14 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata below."
-title: "Item-level psychometric data map continuous diagnostic and symptom fields across two transdiagnostic cohorts: analysis code"
+title: "Distinguishing Dimension Content From Clinical Relevance: An Item-Level Analysis of Two Transdiagnostic Cohorts (analysis code)"
 type: software
 authors:
   - family-names: Ribeiro
     given-names: Afonso Dinis
     orcid: "https://orcid.org/0009-0009-8517-9292"
-version: "23-12-2026"
-date-released: 2026-12-23
-doi: 10.5281/zenodo.25699728
+version: "30-12-2026"
+date-released: 2026-12-30
+doi: 10.5281/zenodo.18002563
 repository-code: "https://github.com/arib95/mh_outcomes_2025"
-repository-artifact: "https://github.com/arib95/mh_outcomes_2025/releases/tag/23-12-2026"
+repository-artifact: "https://github.com/arib95/mh_outcomes_2025/releases/tag/30-12-2026"
 license: AGPL-3.0-or-later
