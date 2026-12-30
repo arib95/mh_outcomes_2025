@@ -24,7 +24,7 @@ Rscript Scripts/tools/export_tables_figures.R \
   --output-dir figures_tables
 ```
 
-This generates `JPCS_Main_Tables.docx` (Tables 1–3), `JPCS_Supplementary_Tables.docx` (Supplementary Tables S1–S5), and `Figure1_Diagnostic_Probability_Fields.{pdf,png}` directly from the official OpenNeuro phenotype files and archived component outputs.
+This generates `JPCS_Main_Tables.docx` (Tables 1–3), `JPCS_Supplementary_Tables.docx` (Supplementary Tables S1–S7), and `Figure1_Diagnostic_Probability_Fields.{pdf,png}` directly from the official OpenNeuro phenotype files and archived component outputs.
 
 ## Re-running the three-component analyses from source
 

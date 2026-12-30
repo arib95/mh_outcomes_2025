@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 # ==============================================================================
-# Export Main Tables (1-3), Supplementary Tables (S1-S5), and Figure 1
+# Export Main Tables (1-3), Supplementary Tables (S1-S7), and Figure 1
 # directly from official OpenNeuro datasets (ds000030, ds005237) and the
 # archived component-plane results (LA5c, TCP).
 #
@@ -215,15 +215,6 @@ read_bids_tsv <- function(path, skip_first = FALSE, enc = "UTF-8") {
   df
 }
 
-read_bids_definitions_tsv <- function(path, enc = "latin1") {
-  df <- utils::read.delim(
-    path, sep = "\t", quote = "\"", fileEncoding = enc,
-    stringsAsFactors = FALSE, check.names = FALSE
-  )
-  names(df) <- gsub('^"|"$', "", trimws(names(df)))
-  df
-}
-
 to_num <- function(x) {
   if (is.numeric(x)) return(x)
   v <- trimws(as.character(x))
@@ -265,8 +256,8 @@ fmt_bound <- function(x, digits = 3) {
   }, character(1))
 }
 
-fmt_interval <- function(lo, hi, sep = " to ") {
-  paste0(fmt_bound(lo, 3), sep, fmt_bound(hi, 3))
+fmt_interval <- function(lo, hi) {
+  paste0("[", fmt_bound(lo, 3), ", ", fmt_bound(hi, 3), "]")
 }
 
 fmt_p <- function(p) {
@@ -571,20 +562,11 @@ stopifnot(sum(is.finite(to_num(la_bprs$bprs_positive))) == 141L)
 
 la_polypharmacy <- extract_checkpoint_vector(la_cp_dir, la_scores, la_B, la_ids, "med_poly", "polypharmacy")
 
-# Official LA5c item wordings and response levels from OpenNeuro ds000030/phenotype/*.json
+# LA5c response levels from OpenNeuro ds000030/phenotype/*.json
 la_json_cache <- lapply(inst_json_map, function(stem) {
   jsonlite::fromJSON(file.path(ds30_dir, "phenotype", paste0(stem, ".json")), simplifyVector = FALSE)
 })
 names(la_json_cache) <- names(inst_json_map)
-
-wording_la <- vapply(la_item_cols, function(col) {
-  parts <- strsplit(col, "\\.")[[1L]]
-  inst <- parts[2L]; code <- parts[3L]
-  desc <- la_json_cache[[inst]][[code]]$Description
-  stopifnot(is.character(desc), length(desc) == 1L, nzchar(desc))
-  desc <- sub("^[0-9]+\\.\\s*", "", trimws(desc))
-  sub('anything"$', "anything?", desc)
-}, character(1))
 
 describe_levels <- function(lev_nums) {
   lev_nums <- sort(unique(as.integer(lev_nums)))
@@ -648,18 +630,6 @@ clean_tcp_scale_vec <- function(raw_vec) {
   v <- to_num(raw_vec)
   v[!is.finite(v) | v < -5 | v %in% c(888, 999, 9999)] <- NA_real_
   v
-}
-
-# Official TCP item wordings directly from OpenNeuro ds005237/phenotype/*_definitions.tsv
-wording_tcp <- character(0)
-for (inst in names(tcp_inst_tsv_map)) {
-  def_fn <- sub("\\.tsv$", "_definitions.tsv", tcp_inst_tsv_map[[inst]])
-  ddf <- read_bids_definitions_tsv(file.path(ds37_dir, "phenotype", def_fn), enc = "latin1")
-  en <- trimws(as.character(ddf$ElementName))
-  ed <- trimws(as.character(ddf$ElementDescription))
-  keep <- !is.na(en) & nzchar(en)
-  ed_clean <- sub("^[0-9]+\\.\\s*", "", ifelse(is.na(ed[keep]), "", ed[keep]))
-  wording_tcp <- c(wording_tcp, stats::setNames(ed_clean, paste0("psy.", inst, ".", en[keep])))
 }
 
 # ==============================================================================
@@ -761,14 +731,14 @@ tcp_d_row <- function(lbl, col) add_t2_row(lbl, fmt_signed(cohen_d_vec(tcp_B, tc
 
 t2_df <- bind_rows(
   add_t2_sec("LA5c questionnaire scales (\u03c1, N = 271)"),
-  la_rho_row("Hopkins symptom severity\u2020",          "hopkins_globalseverity"),
-  la_rho_row("Dickman dysfunctional impulsivity\u2020", "dysfunc_total"),
-  la_rho_row("BIS-11 non-planning impulsiveness\u2020", "bis_2npimp"),
-  la_rho_row("TCI harm avoidance\u2020",                "harmavoidance"),
-  la_rho_row("Chapman hypomanic personality\u2020",     "chaphypo_total"),
-  la_rho_row("TCI novelty seeking\u2020",               "novelty"),
-  la_rho_row("TCI persistence\u2020",                   "persistance"),
-  la_rho_row("Chapman perceptual aberration\u2020",     "chapper_total"),
+  la_rho_row("Hopkins symptom severity*",          "hopkins_globalseverity"),
+  la_rho_row("Dickman dysfunctional impulsivity*", "dysfunc_total"),
+  la_rho_row("BIS-11 non-planning impulsiveness*", "bis_2npimp"),
+  la_rho_row("TCI harm avoidance*",                "harmavoidance"),
+  la_rho_row("Chapman hypomanic personality*",     "chaphypo_total"),
+  la_rho_row("TCI novelty seeking*",               "novelty"),
+  la_rho_row("TCI persistence*",                   "persistance"),
+  la_rho_row("Chapman perceptual aberration*",     "chapper_total"),
 
   add_t2_sec("LA5c clinical measures and interview ratings"),
   la_rho_row("Prescribed medications (\u03c1, N = 271)",        "polypharmacy"),
@@ -788,13 +758,13 @@ t2_df <- bind_rows(
   la_d_row("Schizophrenia (39)",            "SCID.DIAG.Schizophrenia"),
 
   add_t2_sec("TCP questionnaire scales and interviews (\u03c1, N = 175)"),
-  tcp_rho_row("NEO-FFI neuroticism\u2020",               "neo_ne"),
-  tcp_rho_row("TCI self-directedness\u2020",             "tci_sd"),
-  tcp_rho_row("NEO-FFI conscientiousness\u2020",         "neo_co"),
-  tcp_rho_row("NEO-FFI extraversion\u2020",              "neo_ex"),
-  tcp_rho_row("NEO-FFI openness\u2020",                  "neo_op"),
-  tcp_rho_row("NEO-FFI agreeableness\u2020",             "neo_ag"),
-  tcp_rho_row("TCI cooperativeness\u2020",               "tci_c"),
+  tcp_rho_row("NEO-FFI neuroticism*",               "neo_ne"),
+  tcp_rho_row("TCI self-directedness*",             "tci_sd"),
+  tcp_rho_row("NEO-FFI conscientiousness*",         "neo_co"),
+  tcp_rho_row("NEO-FFI extraversion*",              "neo_ex"),
+  tcp_rho_row("NEO-FFI openness*",                  "neo_op"),
+  tcp_rho_row("NEO-FFI agreeableness*",             "neo_ag"),
+  tcp_rho_row("TCI cooperativeness*",               "tci_c"),
   tcp_rho_row("MADRS depression (n = 166)",              "madrs"),
   tcp_rho_row("PANSS general psychopathology (n = 165)", "panss_gen"),
   tcp_rho_row("PANSS negative symptoms (n = 162)",       "panss_neg"),
@@ -888,7 +858,6 @@ ft3b <- flextable::flextable(t3b_df) %>%
 
 fp_num <- officer::fp_text(font.size = 11, bold = TRUE, font.family = "Times New Roman")
 fp_ttl <- officer::fp_text(font.size = 11, italic = TRUE, font.family = "Times New Roman")
-fp_sub <- officer::fp_text(font.size = 11, italic = TRUE, font.family = "Times New Roman")
 fp_nte <- officer::fp_text(font.size = 10.5, font.family = "Times New Roman")
 fp_nti <- officer::fp_text(font.size = 10.5, italic = TRUE, font.family = "Times New Roman")
 
@@ -917,11 +886,11 @@ doc_main <- officer::read_docx() %>%
   officer::body_add_break() %>%
   add_apa_heading("Table 2", "Associations of questionnaire scales, clinical ratings, and diagnoses with component scores") %>%
   flextable::body_add_flextable(ft2, align = "center") %>%
-  add_apa_note("Entries are Spearman rank correlations (\u03c1) for quantitative measures and standardised mean differences (Cohen\u2019s d, cases minus remaining participants) for binary indicators (case count in parentheses). In LA5c, Brief Psychiatric Rating Scale (BPRS) ratings were collected in the 141 clinically recruited participants. Complete diagnostic and scale associations are reported in Supplementary Tables S3 and S5. \u2020Derived from items included in the questionnaire matrix.") %>%
+  add_apa_note("Entries are Spearman rank correlations (\u03c1) for quantitative measures and standardised mean differences (Cohen\u2019s d, cases minus remaining participants) for binary indicators (case count in parentheses). In LA5c, Brief Psychiatric Rating Scale (BPRS) ratings were collected in the 141 clinically recruited participants. Complete diagnostic and scale associations are reported in Supplementary Tables S3 and S7. *Derived from items included in the questionnaire matrix.") %>%
   officer::body_add_break() %>%
   add_apa_heading("Table 3", "Median absolute item associations across questionnaires for the third component in LA5c") %>%
   flextable::body_add_flextable(ft3b, align = "center") %>%
-  add_apa_note("Entries are median absolute Spearman rank correlations (|\u03c1|) across all retained items of each questionnaire using observed ordered responses (N = 271; n = 141 clinically recruited participants for Brief Psychiatric Rating Scale [BPRS] positive symptoms). Individual item associations and summaries for all 14 LA5c questionnaires are reported in Supplementary Table S5.") %>%
+  add_apa_note("Entries are median absolute Spearman rank correlations (|\u03c1|) across all retained items of each questionnaire using observed ordered responses (N = 271; n = 141 clinically recruited participants for Brief Psychiatric Rating Scale [BPRS] positive symptoms). Median item associations for all 14 LA5c questionnaires are reported in Supplementary Table S5.") %>%
   officer::body_set_default_section(a4_portrait_sec)
 
 main_docx_path <- file.path(out_dir, "JPCS_Main_Tables.docx")
@@ -929,7 +898,7 @@ print(doc_main, target = main_docx_path)
 strip_docx_author_metadata(main_docx_path)
 
 # ==============================================================================
-# 5. Supplementary Tables S1-S5
+# 5. Supplementary Tables S1-S7
 # ==============================================================================
 la5c_inst_full <- c(
   mpq       = "Multidimensional Personality Questionnaire (control/constraint subset)",
@@ -1019,15 +988,24 @@ tS1_df <- bind_rows(
          Candidate = "", Retained = "", Categories = "", is_sec = TRUE, indent = 0L),
   bind_rows(tcp_s1_rows)
 )
-sec_s1 <- which(tS1_df$is_sec)
+supp_style <- function(ft, widths, groups = integer(), size = 10, pad = 1.5) {
+  ft <- style_clean_ft(ft, section_rows = groups, rule_above_rows = groups[-1L], font_sz = size) %>%
+    flextable::width(j = seq_along(widths), width = widths) %>%
+    flextable::padding(padding.top = pad, padding.bottom = pad, padding.left = 3, padding.right = 3, part = "all") %>%
+    flextable::height(height = 0.01, part = "body") %>%
+    flextable::height(height = 0.01, part = "header") %>%
+    flextable::hrule(rule = "atleast", part = "all") %>%
+    flextable::set_table_properties(layout = "fixed", opts_word = list(split = FALSE, repeat_headers = TRUE))
+  for (i in groups) ft <- flextable::merge_at(ft, i = i, j = seq_along(widths))
+  ft
+}
+
 ft_s1 <- flextable::flextable(tS1_df[, c("Questionnaire", "Candidate", "Retained", "Categories")]) %>%
   flextable::set_header_labels(
     Candidate = "Candidate items", Retained = "Retained items", Categories = "Response categories"
   ) %>%
-  style_clean_ft(section_rows = sec_s1, indent_rows = which(tS1_df$indent == 1L),
-                 rule_above_rows = sec_s1[-1L], font_sz = 8.5) %>%
-  flextable::align(j = 4L, align = "left", part = "all") %>%
-  flextable::width(j = c(1L, 2L, 3L, 4L), width = c(2.46, 0.85, 0.85, 2.10))
+  supp_style(c(2.97, 0.75, 0.73, 1.75), which(tS1_df$is_sec), size = 9.5, pad = 0.8) %>%
+  flextable::align(j = 4L, align = "left", part = "all")
 
 # Table S2: Full SCID Diagnostic Counts and Eligibility
 outcome_names <- c(
@@ -1078,8 +1056,8 @@ outcome_names <- c(
   "bprs_mania" = "BPRS mania",
   "polypharmacy" = "Prescribed medications",
   "la2khealth19" = "Paid employment (\u226520 hr/wk)",
-  "hopkins_globalseverity" = "Hopkins symptom severity\u2020",
-  "bis_2npimp" = "BIS-11 non-planning\u2020",
+  "hopkins_globalseverity" = "Hopkins symptom severity*",
+  "bis_2npimp" = "BIS-11 non-planning*",
   "SCID_DIAG_GENERALISED_ANXIETY" = "Generalised anxiety disorder",
   "SCID_DIAG_SOCIAL_ANXIETY" = "Social anxiety disorder",
   "SCID_DIAG_PTSD" = "Post-traumatic stress disorder",
@@ -1114,12 +1092,11 @@ tS2_df <- bind_rows(
   make_s2_block(tcp_cov, 175L, "TCP lifetime SCID-5 indicators (N = 175)")
 )
 sec_s2 <- which(tS2_df$is_sec)
-ft_s2 <- flextable::flextable(tS2_df[, c("Indicator", "Cases", "NonCases", "Eligible")]) %>%
-  flextable::set_header_labels(
-    Indicator = "Diagnostic indicator", Cases = "Cases (%)", NonCases = "Non-cases", Eligible = "Eligible"
-  ) %>%
-  style_clean_ft(section_rows = sec_s2, indent_rows = which(tS2_df$indent == 1L),
-                 rule_above_rows = sec_s2[-1L], font_sz = 8.5)
+diagnosis_table <- function(rows) {
+  flextable::flextable(rows[, c("Indicator", "Cases", "NonCases", "Eligible")]) %>%
+    flextable::set_header_labels(Indicator = "Diagnostic indicator", Cases = "Cases (%)", NonCases = "Non-cases") %>%
+    supp_style(c(3.35, 1.1, 0.95, 0.8), 1L, size = 10, pad = 1.2)
+}
 
 # Table S3: Full Axis Effect Sizes (d / rho) + Paired 2 vs 3 GAM Check
 la_disc  <- subset(read_delim_auto(file.path(la5c_res, "component_discrimination.csv")), arm == "uniform")
@@ -1148,7 +1125,7 @@ make_s3_block <- function(df, hdr_label, is_la5c = TRUE, is_dx = TRUE) {
       Two = fmt_est(df$b1b2[i], 3),
       Three = fmt_est(df$b1b2b3[i], 3),
       Change = fmt_signed(df$delta[i], 3),
-      Interval = fmt_interval(df$delta_lo[i], df$delta_hi[i], " to "),
+      Interval = fmt_interval(df$delta_lo[i], df$delta_hi[i]),
       is_sec = FALSE, indent = 1L
     )
   })
@@ -1173,10 +1150,7 @@ ft_s3 <- flextable::flextable(tS3_df[, c("Outcome", "Cases", "b1", "b2", "b3", "
   flextable::compose(part = "header", j = "b2", value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("2"))) %>%
   flextable::compose(part = "header", j = "b3", value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("3"))) %>%
   flextable::set_header_labels(Interval = "95% interval") %>%
-  style_clean_ft(section_rows = sec_s3, indent_rows = which(tS3_df$indent == 1L),
-                 rule_above_rows = sec_s3[-1L], font_sz = 8.2) %>%
-  flextable::width(j = c(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L),
-                   width = c(1.75, 0.43, 0.44, 0.44, 0.44, 0.50, 0.50, 0.56, 1.20))
+  supp_style(c(2.6, 0.6, 0.7, 0.7, 0.7, 0.7, 0.7, 0.85, 1.55), sec_s3, size = 9, pad = 0.35)
 
 # Table S4: Separate Two-Coordinate GAM Metrics Across Planes
 collect_plane_metrics <- function(cp_root, subfolders) {
@@ -1203,7 +1177,9 @@ fmt_plane_row <- function(pm_df, key) {
   sub_df <- subset(pm_df, var == key)
   cells <- vapply(c("b1b2", "b1b3", "b2b3"), function(pl) {
     r <- sub_df[sub_df$plane == pl, ][1L, ]
-    sprintf("%s (D\u00b2=%s, q=%s)", fmt_est(r$oof_point, 3), fmt_est(r$dev_expl_add, 3), fmt_p(r$q_family))
+    q <- fmt_p(r$q_family)
+    q_label <- if (startsWith(q, "<")) paste("q", q) else paste0("q=", q)
+    sprintf("%s (D\u00b2=%s, %s)", fmt_est(r$oof_point, 3), fmt_est(r$dev_expl_add, 3), q_label)
   }, character(1))
   tibble(Outcome = unname(outcome_names[key]), b1b2 = cells[1], b1b3 = cells[2], b2b3 = cells[3],
          is_sec = FALSE, indent = 1L)
@@ -1224,11 +1200,9 @@ ft_s4 <- flextable::flextable(tS4_df[, c("Outcome", "b1b2", "b1b3", "b2b3")]) %>
                      value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("1"), " \u00d7 ", flextable::as_i("b"), flextable::as_sub("3"))) %>%
   flextable::compose(part = "header", j = "b2b3",
                      value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("2"), " \u00d7 ", flextable::as_i("b"), flextable::as_sub("3"))) %>%
-  style_clean_ft(section_rows = sec_s4, indent_rows = which(tS4_df$indent == 1L),
-                 rule_above_rows = sec_s4[-1L], font_sz = 8.0)
+  supp_style(c(2.55, 2.2, 2.2, 2.2), sec_s4, size = 9, pad = 0.55)
 
-# Table S5: Full 14-Questionnaire Medians on LA5c b3, Top 8 Items per Axis, and Complete Scale/Style Correlations
-tS5a_df <- inst_sum_all %>%
+tS5_df <- inst_sum_all %>%
   transmute(
     Questionnaire = unname(la5c_inst_full[inst]),
     Items = as.character(n_items),
@@ -1236,93 +1210,84 @@ tS5a_df <- inst_sum_all %>%
     With_sz = fmt_est(med_sz, 3),
     With_bp = fmt_est(med_bp, 3)
   )
-ft_s5a <- flextable::flextable(tS5a_df) %>%
+ft_s5 <- flextable::flextable(tS5_df) %>%
   flextable::compose(part = "header", j = "With_b3",
                      value = flextable::as_paragraph("With ", flextable::as_i("b"), flextable::as_sub("3"))) %>%
   flextable::set_header_labels(With_sz = "With schizophrenia", With_bp = "With BPRS positive") %>%
-  style_clean_ft(font_sz = 8.5)
+  supp_style(c(2.72, 0.5, 0.68, 1.14, 1.16), size = 10.5, pad = 4)
 
-make_top_items_block <- function(cohort_lbl, ci_df, w_map) {
-  out <- list()
-  for (ax in c("b1", "b2", "b3")) {
-    sub_ax <- subset(ci_df, component == ax)
-    sub_ax <- head(sub_ax[order(-sub_ax$adjusted_eta2), ], 8L)
-    w_txt <- unname(w_map[sub_ax$item])
-    w_txt[is.na(w_txt)] <- ""
-    w_txt <- ifelse(nchar(w_txt) > 105L, paste0(trimws(substr(w_txt, 1L, 102L)), "..."), w_txt)
-    out[[length(out) + 1L]] <- bind_rows(
-      tibble(Item = sprintf("%s \u2014 Component %s", cohort_lbl, ax), Content = "", Eta2 = "", Rho = "",
-             is_sec = TRUE, indent = 0L),
-      tibble(
-        Item = sub_ax$item,
-        Content = w_txt,
-        Eta2 = fmt_est(sub_ax$adjusted_eta2, 3),
-        Rho = fmt_signed(sub_ax$spearman, 3),
-        is_sec = FALSE, indent = 1L
-      )
+make_top_items_block <- function(cohort, ci_df) {
+  bind_rows(lapply(c("b1", "b2", "b3"), function(ax) {
+    rows <- subset(ci_df, component == ax)
+    top <- head(rows[order(-rows$adjusted_eta2), ], 8L)
+    inst <- sub("^psy\\.([^.]+)\\..*$", "\\1", top$item)
+    instrument <- c(barratt = "BIS-11", bipolarii = "Bipolar II", chaphyp = "Chapman Hypomanic Personality",
+                    dickman = "Dickman", eysenck = "Eysenck", hopkins = "HSCL-58",
+                    nffi = "NEO-FFI", bisbas = "BIS/BAS")[inst]
+    instrument[is.na(instrument)] <- toupper(inst[is.na(instrument)])
+    bind_rows(
+      tibble(Questionnaire = paste(cohort, ax), Item = "", Eta2 = "", Rho = ""),
+      tibble(Questionnaire = unname(instrument), Item = sub("^psy\\.[^.]+\\.", "", top$item),
+             Eta2 = fmt_est(top$adjusted_eta2, 3), Rho = fmt_signed(top$spearman, 3))
     )
-  }
-  bind_rows(out)
+  }))
 }
-tS5b_df <- bind_rows(
-  make_top_items_block("LA5c (N = 271)", ci_la, wording_la),
-  make_top_items_block("TCP (N = 175)", ci_tcp, wording_tcp)
-)
-sec_s5b <- which(tS5b_df$is_sec)
-ft_s5b <- flextable::flextable(tS5b_df[, c("Item", "Content", "Eta2", "Rho")]) %>%
-  flextable::compose(part = "header", j = "Eta2",
-                     value = flextable::as_paragraph("\u03b7\u00b2", flextable::as_sub("adj"))) %>%
-  flextable::set_header_labels(Rho = "Spearman \u03c1") %>%
-  style_clean_ft(section_rows = sec_s5b, indent_rows = which(tS5b_df$indent == 1L),
-                 rule_above_rows = sec_s5b[-1L], font_sz = 8.2) %>%
-  flextable::align(j = 2L, align = "left", part = "all") %>%
-  flextable::width(j = c(1L, 2L, 3L, 4L), width = c(1.60, 3.20, 0.68, 0.78))
 
-la_s5_specs <- tribble(
+item_table <- function(cohort, ci_df) {
+  rows <- make_top_items_block(cohort, ci_df)
+  flextable::flextable(rows) %>%
+    flextable::compose(part = "header", j = "Eta2",
+                       value = flextable::as_paragraph("\u03b7\u00b2", flextable::as_sub("adj"))) %>%
+    flextable::set_header_labels(Item = "Item identifier", Rho = "Spearman \u03c1") %>%
+    supp_style(c(2.40, 1.65, 0.9, 1.25), which(rows$Item == ""), size = 10.5, pad = 3) %>%
+    flextable::align(j = 2L, align = "left", part = "all")
+}
+
+la_s7_specs <- tribble(
   ~key,                      ~lbl,
   "bprs_positive",           "BPRS positive symptoms (interview)",
   "bprs_negative",           "BPRS negative symptoms (interview)",
   "bprs_depanx",             "BPRS depression and anxiety (interview)",
   "bprs_mania",              "BPRS mania (interview)",
   "polypharmacy",            "Prescribed medication count",
-  "hopkins_globalseverity",  "Hopkins global symptom severity\u2020",
-  "bis_2npimp",              "BIS-11 non-planning impulsiveness\u2020",
-  "dysfunc_total",           "Dickman dysfunctional impulsivity\u2020",
-  "novelty",                 "TCI novelty seeking\u2020",
-  "harmavoidance",           "TCI harm avoidance\u2020",
-  "persistance",             "TCI persistence\u2020",
-  "reward_dependence",       "TCI reward dependence\u2020",
-  "chaphypo_total",          "Chapman Hypomanic Personality total\u2020",
-  "chapper_total",           "Chapman Perceptual Aberration total\u2020",
-  "chapsoc_total",           "Chapman Social Anhedonia total\u2020",
-  "chapphy_total",           "Chapman Physical Anhedonia total\u2020",
-  "acquiescence_score_norm", "Normalised acquiescence index\u2020",
-  "longstring",              "Maximum longstring length\u2020"
+  "hopkins_globalseverity",  "Hopkins global symptom severity*",
+  "bis_2npimp",              "BIS-11 non-planning impulsiveness*",
+  "dysfunc_total",           "Dickman dysfunctional impulsivity*",
+  "novelty",                 "TCI novelty seeking*",
+  "harmavoidance",           "TCI harm avoidance*",
+  "persistance",             "TCI persistence*",
+  "reward_dependence",       "TCI reward dependence*",
+  "chaphypo_total",          "Chapman Hypomanic Personality total*",
+  "chapper_total",           "Chapman Perceptual Aberration total*",
+  "chapsoc_total",           "Chapman Social Anhedonia total*",
+  "chapphy_total",           "Chapman Physical Anhedonia total*",
+  "acquiescence_score_norm", "Normalised acquiescence index*",
+  "longstring",              "Maximum longstring length*"
 )
 
-tcp_s5_specs <- tribble(
+tcp_s7_specs <- tribble(
   ~key,           ~lbl,
   "madrs",        "MADRS total (interview, sum-verified)",
   "panss_gen",    "PANSS general psychopathology (interview, sum-verified)",
   "panss_neg",    "PANSS negative symptoms (interview, sum-verified)",
   "panss_pos",    "PANSS positive symptoms (interview, sum-verified)",
-  "neo_ne",       "NEO-FFI neuroticism\u2020",
-  "neo_ex",       "NEO-FFI extraversion\u2020",
-  "neo_op",       "NEO-FFI openness\u2020",
-  "neo_ag",       "NEO-FFI agreeableness\u2020",
-  "neo_co",       "NEO-FFI conscientiousness\u2020",
-  "tci_ns",       "TCI novelty seeking\u2020",
-  "tci_ha",       "TCI harm avoidance\u2020",
-  "tci_rd",       "TCI reward dependence\u2020",
-  "tci_p",        "TCI persistence\u2020",
-  "tci_sd",       "TCI self-directedness\u2020",
-  "tci_c",        "TCI cooperativeness\u2020",
-  "tci_st",       "TCI self-transcendence\u2020",
-  "acquiescence", "Normalised acquiescence index\u2020",
-  "longstring",   "Maximum longstring length\u2020"
+  "neo_ne",       "NEO-FFI neuroticism*",
+  "neo_ex",       "NEO-FFI extraversion*",
+  "neo_op",       "NEO-FFI openness*",
+  "neo_ag",       "NEO-FFI agreeableness*",
+  "neo_co",       "NEO-FFI conscientiousness*",
+  "tci_ns",       "TCI novelty seeking*",
+  "tci_ha",       "TCI harm avoidance*",
+  "tci_rd",       "TCI reward dependence*",
+  "tci_p",        "TCI persistence*",
+  "tci_sd",       "TCI self-directedness*",
+  "tci_c",        "TCI cooperativeness*",
+  "tci_st",       "TCI self-transcendence*",
+  "acquiescence", "Normalised acquiescence index*",
+  "longstring",   "Maximum longstring length*"
 )
 
-make_s5c_rows <- function(specs, score_mat, vec_list) {
+make_s7_rows <- function(specs, score_mat, vec_list) {
   lapply(seq_len(nrow(specs)), function(i) {
     v <- vec_list[[specs$key[i]]]
     nv <- sum(is.finite(v))
@@ -1335,47 +1300,69 @@ make_s5c_rows <- function(specs, score_mat, vec_list) {
   }) %>% bind_rows()
 }
 
-tS5c_df <- bind_rows(
+tS7_df <- bind_rows(
   tibble(Measure = "LA5c clinical, scale, and response-style correlations (Spearman \u03c1)",
          b1 = "", b2 = "", b3 = "", is_sec = TRUE, indent = 0L),
-  make_s5c_rows(la_s5_specs, la_B, la_quant_vecs),
+  make_s7_rows(la_s7_specs, la_B, la_quant_vecs),
   tibble(Measure = "TCP clinical, scale, and response-style correlations (Spearman \u03c1)",
          b1 = "", b2 = "", b3 = "", is_sec = TRUE, indent = 0L),
-  make_s5c_rows(tcp_s5_specs, tcp_B, tcp_quant_vecs)
+  make_s7_rows(tcp_s7_specs, tcp_B, tcp_quant_vecs)
 )
-sec_s5c <- which(tS5c_df$is_sec)
-ft_s5c <- flextable::flextable(tS5c_df[, c("Measure", "b1", "b2", "b3")]) %>%
+sec_s7 <- which(tS7_df$is_sec)
+ft_s7 <- flextable::flextable(tS7_df[, c("Measure", "b1", "b2", "b3")]) %>%
   flextable::compose(part = "header", j = "b1", value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("1"))) %>%
   flextable::compose(part = "header", j = "b2", value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("2"))) %>%
   flextable::compose(part = "header", j = "b3", value = flextable::as_paragraph(flextable::as_i("b"), flextable::as_sub("3"))) %>%
-  style_clean_ft(section_rows = sec_s5c, indent_rows = which(tS5c_df$indent == 1L),
-                 rule_above_rows = sec_s5c[-1L], font_sz = 8.5)
+  supp_style(c(4.1, 0.7, 0.7, 0.7), sec_s7, size = 10, pad = 1.4)
 
+supp_section <- function(orient) {
+  officer::prop_section(
+    page_size = officer::page_size(width = 21 / 2.54, height = 29.7 / 2.54, orient = orient),
+    page_margins = officer::page_mar(top = 0.75, bottom = 0.75, left = 1, right = 1),
+    type = "nextPage"
+  )
+}
+
+end_section <- function(doc, orient) {
+  officer::body_end_block_section(doc, officer::block_section(supp_section(orient)))
+}
+
+derived <- "*Derived from items included in the questionnaire matrix."
+s2_title <- "Lifetime SCID diagnostic counts and modelling eligibility"
+s6_title <- "Eight items most strongly associated with each component in LA5c and TCP"
 doc_supp <- officer::read_docx() %>%
-  add_apa_heading("Supplementary Table S1", "Self-report questionnaires and response categories in the complete matrices") %>%
+  add_apa_heading("Supplementary Table S1.", "Self-report questionnaires and response categories in the complete matrices.") %>%
   flextable::body_add_flextable(ft_s1, align = "center") %>%
+  end_section("portrait") %>%
+  add_apa_heading("Supplementary Table S2.", paste0(s2_title, ".")) %>%
+  flextable::body_add_flextable(diagnosis_table(tS2_df[seq_len(sec_s2[2] - 1L), ]), align = "center") %>%
   officer::body_add_break() %>%
-  add_apa_heading("Supplementary Table S2", "Lifetime SCID diagnostic counts and modelling eligibility") %>%
-  flextable::body_add_flextable(ft_s2, align = "center") %>%
-  officer::body_add_break() %>%
-  add_apa_heading("Supplementary Table S3", "Component associations and paired two- versus three-component GAM comparisons across all eligible outcomes") %>%
+  add_apa_heading("Supplementary Table S2 (continued).", paste0(s2_title, ".")) %>%
+  flextable::body_add_flextable(diagnosis_table(tS2_df[sec_s2[2]:nrow(tS2_df), ]), align = "center") %>%
+  end_section("portrait") %>%
+  add_apa_heading("Supplementary Table S3.", "Component associations and paired comparisons of two- and three-component GAMs.") %>%
   flextable::body_add_flextable(ft_s3, align = "center") %>%
-  add_apa_note("Axis columns report Cohen\u2019s d for binary diagnoses and paid employment (112 employed) and Spearman \u03c1 for quantitative measures. Two and Three report five-fold out-of-fold AUROC or concordance C from additive generalised additive models. \u2020Summary scores derived from items included in the questionnaire matrix.") %>%
-  officer::body_add_break() %>%
-  add_apa_heading("Supplementary Table S4", "Separate two-coordinate generalised additive model performance across planes") %>%
+  add_apa_note(paste("Component columns report Cohen’s d for diagnoses and paid employment (112 employed) and Spearman ρ for quantitative measures. Two and Three report five-fold out-of-fold AUROC or concordance C for models with two and three components, respectively.", derived)) %>%
+  end_section("landscape") %>%
+  add_apa_heading("Supplementary Table S4.", "Performance of additive GAMs fitted separately to each component pair.") %>%
   flextable::body_add_flextable(ft_s4, align = "center") %>%
-  add_apa_note("Cells report five-fold out-of-fold AUROC (or concordance C), additive deviance explained (D\u00b2), and Benjamini\u2013Hochberg false discovery rate q-values across diagnostic planes within each cohort.") %>%
+  add_apa_note(paste("Cells report five-fold out-of-fold AUROC or concordance C, deviance explained (D²) and q. Benjamini–Hochberg adjustment covered all diagnosis–plane combinations within each cohort. Other outcomes were adjusted within each outcome set and plane.", derived)) %>%
+  end_section("landscape") %>%
+  add_apa_heading("Supplementary Table S5.", "Median absolute item correlations across the 14 LA5c questionnaires.") %>%
+  flextable::body_add_flextable(ft_s5, align = "center") %>%
+  add_apa_note("Entries are median absolute Spearman correlations across the retained items of each questionnaire. BPRS positive symptom ratings were available for 141 of the 271 participants.") %>%
+  end_section("portrait") %>%
+  add_apa_heading("Supplementary Table S6.", paste0(s6_title, ".")) %>%
+  flextable::body_add_flextable(item_table("LA5c (N = 271), component", ci_la), align = "center") %>%
+  add_apa_note("Items are listed in descending order of adjusted η² within each component. Identifiers refer to variables in the OpenNeuro phenotype files.") %>%
   officer::body_add_break() %>%
-  add_apa_heading("Supplementary Table S5", "Questionnaire medians on LA5c b3, top items per axis, and scale correlations") %>%
-  officer::body_add_fpar(officer::fpar(officer::ftext("Median absolute Spearman correlation across all 14 LA5c questionnaires", fp_sub))) %>%
-  flextable::body_add_flextable(ft_s5a, align = "center") %>%
-  officer::body_add_par("", style = "Normal") %>%
-  officer::body_add_fpar(officer::fpar(officer::ftext("Top eight items per component by adjusted correlation ratio", fp_sub))) %>%
-  flextable::body_add_flextable(ft_s5b, align = "center") %>%
-  officer::body_add_par("", style = "Normal") %>%
-  officer::body_add_fpar(officer::fpar(officer::ftext("Clinical, questionnaire scale, and response-style correlations", fp_sub))) %>%
-  flextable::body_add_flextable(ft_s5c, align = "center") %>%
-  officer::body_set_default_section(a4_portrait_sec)
+  add_apa_heading("Supplementary Table S6 (continued).", paste0(s6_title, ".")) %>%
+  flextable::body_add_flextable(item_table("TCP (N = 175), component", ci_tcp), align = "center") %>%
+  end_section("portrait") %>%
+  add_apa_heading("Supplementary Table S7.", "Correlations of component scores with clinical measures, questionnaire scales and response styles.") %>%
+  flextable::body_add_flextable(ft_s7, align = "center") %>%
+  add_apa_note(derived) %>%
+  officer::body_set_default_section(supp_section("portrait"))
 
 supp_docx_path <- file.path(out_dir, "JPCS_Supplementary_Tables.docx")
 print(doc_supp, target = supp_docx_path)
