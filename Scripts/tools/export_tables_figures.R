@@ -1442,7 +1442,7 @@ make_field_panel <- function(surf, panel_tag, idx1, idx2,
     contour_layer <- metR::geom_contour2(
       data = gdf, mapping = aes(x = u1, y = u2, z = p, label = after_stat(sprintf("%d%%", round(..level.. * 100)))),
       breaks = br, colour = "white", linewidth = 0.38, label_colour = "white",
-      label_size = 3.2, skip = 0, label.placer = metR::label_placer_fraction(0.5), na.rm = TRUE, inherit.aes = FALSE
+      label_size = 11 / ggplot2::.pt, skip = 0, label.placer = metR::label_placer_fraction(0.5), na.rm = TRUE, inherit.aes = FALSE
     )
   }
   mid_pt <- lims[1] + 0.62 * (lims[2] - lims[1])
@@ -1450,15 +1450,14 @@ make_field_panel <- function(surf, panel_tag, idx1, idx2,
   pdf_pts <- pdf_pts[order(pdf_pts$y), ]
 
   title_expr <- bquote(bold(.(panel_tag)) ~ " " ~ italic(b)[.(idx1)] %*% italic(b)[.(idx2)])
-  x_expr <- if (show_x_lab) expression(italic(u)[1] ~ "(whitened)") else NULL
+  x_expr <- if (show_x_lab) expression(italic(u)[1]) else NULL
   y_expr <- if (show_y_lab && !is.null(row_lbl)) {
-    bquote(atop(bold(.(row_lbl)), italic(u)[2] ~ "(whitened)"))
+    bquote(atop(textstyle(bold(.(row_lbl))), textstyle(italic(u)[2])))
   } else if (show_y_lab) {
-    expression(italic(u)[2] ~ "(whitened)")
+    expression(italic(u)[2])
   } else {
     NULL
   }
-  y_title_sz <- if (show_y_lab && !is.null(row_lbl)) 15.0 else 10.5
 
   ggplot(gdf, aes(x = u1, y = u2)) +
     geom_raster(aes(fill = p), interpolate = TRUE) +
@@ -1474,7 +1473,7 @@ make_field_panel <- function(surf, panel_tag, idx1, idx2,
       guide = guide_colourbar(
         order = guide_order,
         title.position = "top", title.hjust = 0.5,
-        barwidth = unit(106, "pt"), barheight = unit(7.5, "pt")
+        barwidth = unit(142, "pt"), barheight = unit(7.5, "pt")
       )
     ) +
     scale_x_continuous(breaks = c(-1, 0, 1), labels = c("\u22121", "0", "1")) +
@@ -1490,12 +1489,12 @@ make_field_panel <- function(surf, panel_tag, idx1, idx2,
       panel.border = element_rect(colour = "#334155", fill = NA, linewidth = 0.35),
       axis.ticks = element_line(colour = "#334155", linewidth = 0.3),
       axis.ticks.length = unit(2.2, "pt"),
-      axis.text = element_text(size = 9.5, colour = "#334155"),
-      axis.title.x = element_text(size = 10.5, colour = "#0f172a", margin = margin(t = 4)),
-      axis.title.y = element_text(size = y_title_sz, colour = "#0f172a", margin = margin(r = 3)),
+      axis.text = element_text(size = 11, colour = "#334155"),
+      axis.title.x = element_text(size = 11, colour = "#0f172a", margin = margin(t = 4)),
+      axis.title.y = element_text(size = 11, colour = "#0f172a", margin = margin(r = 3)),
       plot.title = element_text(size = 11, hjust = 0, colour = "#0f172a", margin = margin(b = 3)),
-      legend.title = element_text(size = 10, face = "bold", colour = "#0f172a", margin = margin(b = 2)),
-      legend.text = element_text(size = 9.5, colour = "#1e293b"),
+      legend.title = element_text(size = 11, face = "bold", colour = "#0f172a", margin = margin(b = 2)),
+      legend.text = element_text(size = 11, colour = "#1e293b"),
       plot.margin = margin(t = 4, r = 4, b = 4, l = 4)
     )
 }
